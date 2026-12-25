@@ -16,33 +16,32 @@ namespace NHA\Mesh;
 use Closure;
 use React\EventLoop\Loop;
 use React\EventLoop\LoopInterface;
-use React\EventLoop\TimerInterface;
-use React\Promise\Deferred;
 use React\Promise\PromiseInterface;
-use React\Socket\ConnectionInterface;
-use React\Socket\Connector;
 use Throwable;
+use Valgorithms\Rigmesh\Client\Discovery\IpcDiscovery;
+use Valgorithms\Rigmesh\Client\Discovery\IpcEndpoint;
+use Valgorithms\Rigmesh\Client\Protocol\Rm01Frame;
+use Valgorithms\Rigmesh\Client\RigmeshIpcClient;
+use Valgorithms\Rigmesh\Client\Sanitizer\PrivacyRedactor;
 use Valgorithms\Rigmesh\Protocol\Enum\Provenance;
 use Valgorithms\Rigmesh\Protocol\Framing\Frame;
-use Valgorithms\Rigmesh\Protocol\Framing\FrameCodec;
-use Valgorithms\Rigmesh\Protocol\Privacy\PrivacySanitizer;
 
 use function React\Promise\resolve;
 
 /**
- * Async loopback-only (127.0.0.1) RM01 IPC client for talking to a local Rigmesh daemon.
+ * Fail-soft DiscordPHP-NHA wrapper around `valgorithms/rigmesh-client-php`.
  *
- * Reads `<stateDir>/ipc.json` (`rigmesh.ipc.v1`) and its sibling token file, refusing
- * symlinks and non-loopback targets. Never logs or returns the IPC auth token.
+ * Delegates RM01 framing, loopback-only `rigmesh.ipc.v1` discovery, symlink checks,
+ * and async TCP transport to {@see RigmeshIpcClient} while preserving NHA's
+ * normalized array responses, secret scrubbing, and injected mock transport contract.
  */
 final class RigmeshBridge
 {
-    public const string IPC_SCHEMA = 'rigmesh.ipc.v1';
-    public const string INFO_FILE = 'ipc.json';
-    public const string LOOPBACK = '127.0.0.1';
+    public const string IPC_SCHEMA = IpcEndpoint::SCHEMA;
+    public const string INFO_FILE = IpcDiscovery::INFO_FILE;
+    public const string LOOPBACK = IpcEndpoint::LOOPBACK_HOST;
 
     private readonly LoopInterface $loop;
-    private readonly FrameCodec $codec;
     /** @var (Closure(string, array<string, mixed>, string): mixed)|null */
     private readonly ?Closure $transport;
 
@@ -56,7 +55,6 @@ final class RigmeshBridge
         ?callable $transport = null,
     ) {
         $this->loop = $loop ?? Loop::get();
-        $this->codec = new FrameCodec();
         $this->transport = $transport !== null ? $transport(...) : null;
     }
 
@@ -76,7 +74,7 @@ final class RigmeshBridge
             return true;
         }
 
-        return $this->readDiscovery() !== null;
+        return $this->discoverEndpoint() !== null;
     }
 
     /**
@@ -92,7 +90,7 @@ final class RigmeshBridge
             }
         }
 
-        return PrivacySanitizer::sanitizeString($message);
+        return PrivacyRedactor::sanitizeString($message);
     }
 
     /**
@@ -108,7 +106,7 @@ final class RigmeshBridge
             return resolve([
                 'ok' => false,
                 'offline' => false,
-                'op' => PrivacySanitizer::sanitizeString($op),
+                'op' => PrivacyRedactor::sanitizeString($op),
                 'error' => 'Invalid IPC operation name.',
                 'provenance' => Provenance::Measured->value,
             ]);
@@ -118,8 +116,8 @@ final class RigmeshBridge
             return $this->dispatchInjected($op, $header, $payload);
         }
 
-        $discovery = $this->readDiscovery();
-        if ($discovery === null) {
+        $endpoint = $this->discoverEndpoint();
+        if ($endpoint === null) {
             return resolve([
                 'ok' => false,
                 'offline' => true,
@@ -129,138 +127,27 @@ final class RigmeshBridge
             ]);
         }
 
-        $token = $discovery['token'];
-        $port = $discovery['port'];
-
         $requestHeader = $header;
         unset($requestHeader['token']);
-        $requestHeader['op'] = $op;
-        $requestHeader['token'] = $token;
-
-        try {
-            $encoded = $this->codec->encode(new Frame($requestHeader, $payload));
-        } catch (Throwable $e) {
-            return resolve([
-                'ok' => false,
-                'offline' => false,
-                'op' => $op,
-                'error' => self::scrubSecrets($e->getMessage(), [$token]),
-                'provenance' => Provenance::Measured->value,
-            ]);
-        }
-
-        /** @var Deferred<array<string, mixed>> $deferred */
-        $deferred = new Deferred();
-        $settled = false;
-        /** @var TimerInterface|null $timer */
-        $timer = null;
-        /** @var ConnectionInterface|null $activeConn */
-        $activeConn = null;
-
-        $settle = function (array $result) use (&$settled, &$timer, &$activeConn, $deferred): void {
-            if ($settled) {
-                return;
-            }
-            $settled = true;
-            if ($timer !== null) {
-                $this->loop->cancelTimer($timer);
-                $timer = null;
-            }
-            if ($activeConn !== null) {
-                $activeConn->close();
-                $activeConn = null;
-            }
-            $deferred->resolve($result);
-        };
 
         $timeout = max(MeshConfig::MIN_TIMEOUT_SECONDS, min(MeshConfig::MAX_TIMEOUT_SECONDS, $this->timeoutSeconds));
-        $connector = new Connector([
-            'dns' => false,
-            'tls' => false,
-            'unix' => false,
-            'timeout' => $timeout,
-        ], $this->loop);
+        $client = new RigmeshIpcClient($endpoint, $this->loop, timeoutSeconds: $timeout);
+        $token = $endpoint->token;
 
-        $connectPromise = $connector->connect('tcp://' . self::LOOPBACK . ':' . $port);
+        return $client->request($op, $requestHeader, $payload, $timeout)->then(
+            fn(Rm01Frame $reply): array => $this->normalizeFrame($op, $reply, $token),
+            static function (Throwable $e) use ($op, $token): array {
+                $message = $e->getMessage();
 
-        $timer = $this->loop->addTimer($timeout, static function () use (&$connectPromise, $settle, $op): void {
-            if (method_exists($connectPromise, 'cancel')) {
-                $connectPromise->cancel();
-            }
-            $settle([
-                'ok' => false,
-                'offline' => true,
-                'op' => $op,
-                'error' => 'Local Rigmesh IPC request timed out.',
-                'provenance' => Provenance::Measured->value,
-            ]);
-        });
-
-        $connectPromise->then(
-            function (ConnectionInterface $conn) use (&$settled, &$activeConn, $encoded, $settle, $op, $token): void {
-                if ($settled) {
-                    $conn->close();
-
-                    return;
-                }
-                $activeConn = $conn;
-                $buffer = '';
-
-                $conn->on('data', function (string $chunk) use (&$buffer, $settle, $op, $token): void {
-                    $buffer .= $chunk;
-                    try {
-                        $frames = $this->codec->drain($buffer);
-                    } catch (Throwable $e) {
-                        $settle([
-                            'ok' => false,
-                            'offline' => false,
-                            'op' => $op,
-                            'error' => 'Malformed RM01 IPC reply: ' . self::scrubSecrets($e->getMessage(), [$token]),
-                            'provenance' => Provenance::Measured->value,
-                        ]);
-
-                        return;
-                    }
-                    if ($frames === []) {
-                        return;
-                    }
-                    $settle($this->normalizeFrame($op, $frames[0], $token));
-                });
-
-                $conn->on('error', static function (Throwable $e) use ($settle, $op, $token): void {
-                    $settle([
-                        'ok' => false,
-                        'offline' => true,
-                        'op' => $op,
-                        'error' => self::scrubSecrets($e->getMessage(), [$token]),
-                        'provenance' => Provenance::Measured->value,
-                    ]);
-                });
-
-                $conn->on('close', static function () use ($settle, $op): void {
-                    $settle([
-                        'ok' => false,
-                        'offline' => true,
-                        'op' => $op,
-                        'error' => 'Local Rigmesh IPC connection closed before replying.',
-                        'provenance' => Provenance::Measured->value,
-                    ]);
-                });
-
-                $conn->write($encoded);
-            },
-            static function (Throwable $e) use ($settle, $op, $token): void {
-                $settle([
+                return [
                     'ok' => false,
-                    'offline' => true,
+                    'offline' => ! str_contains($message, 'RM01'),
                     'op' => $op,
-                    'error' => self::scrubSecrets($e->getMessage(), [$token]),
+                    'error' => self::scrubSecrets($message, [$token]),
                     'provenance' => Provenance::Measured->value,
-                ]);
+                ];
             },
         );
-
-        return $deferred->promise();
     }
 
     /** @return PromiseInterface<array<string, mixed>> */
@@ -423,6 +310,21 @@ final class RigmeshBridge
         return $this->request('bsm.action', ['action' => $action, 'params' => $params]);
     }
 
+    private function discoverEndpoint(): ?IpcEndpoint
+    {
+        if ($this->stateDir === '' || str_contains($this->stateDir, "\0")) {
+            return null;
+        }
+
+        clearstatcache(true);
+
+        try {
+            return IpcDiscovery::tryDiscover($this->stateDir);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
     /**
      * @param array<string, mixed> $header
      *
@@ -440,7 +342,7 @@ final class RigmeshBridge
                 'ok' => false,
                 'offline' => true,
                 'op' => $op,
-                'error' => PrivacySanitizer::sanitizeString($e->getMessage()),
+                'error' => PrivacyRedactor::sanitizeString($e->getMessage()),
                 'provenance' => Provenance::Simulated->value,
             ]);
         }
@@ -452,7 +354,7 @@ final class RigmeshBridge
                     'ok' => false,
                     'offline' => true,
                     'op' => $op,
-                    'error' => PrivacySanitizer::sanitizeString($e->getMessage()),
+                    'error' => PrivacyRedactor::sanitizeString($e->getMessage()),
                     'provenance' => Provenance::Simulated->value,
                 ],
             );
@@ -464,7 +366,7 @@ final class RigmeshBridge
     /** @return array<string, mixed> */
     private function normalizeInjected(string $op, mixed $value): array
     {
-        if ($value instanceof Frame) {
+        if ($value instanceof Rm01Frame || $value instanceof Frame) {
             return $this->normalizeFrame($op, $value, '');
         }
         if (is_array($value)) {
@@ -474,7 +376,7 @@ final class RigmeshBridge
 
             return array_merge(
                 ['ok' => $ok, 'offline' => false, 'op' => $op],
-                PrivacySanitizer::sanitizeArray($value),
+                PrivacyRedactor::sanitizeArray($value),
             );
         }
 
@@ -488,7 +390,7 @@ final class RigmeshBridge
     }
 
     /** @return array<string, mixed> */
-    private function normalizeFrame(string $op, Frame $frame, string $token): array
+    private function normalizeFrame(string $op, Rm01Frame|Frame $frame, string $token): array
     {
         $header = $frame->header;
         unset($header['token']);
@@ -505,7 +407,8 @@ final class RigmeshBridge
             ];
         }
 
-        $sanitized = PrivacySanitizer::sanitizeArray($header);
+        $scrubbed = self::scrubValue($header, $token);
+        $sanitized = PrivacyRedactor::sanitizeArray(is_array($scrubbed) ? $scrubbed : []);
         $sanitized['ok'] = ($sanitized['ok'] ?? true) === true;
         $sanitized['offline'] = false;
         $sanitized['op'] = $op;
@@ -516,76 +419,20 @@ final class RigmeshBridge
         return $sanitized;
     }
 
-    /**
-     * Read and strictly validate `<stateDir>/ipc.json` and its sibling token file.
-     * Refuses symlinks on stateDir, ipc.json, and token file, and only allows 127.0.0.1.
-     *
-     * @return array{port: int, pid: int, token: string}|null
-     */
-    private function readDiscovery(): ?array
+    private static function scrubValue(mixed $value, string $token): mixed
     {
-        if ($this->stateDir === '' || str_contains($this->stateDir, "\0")) {
-            return null;
+        if (is_string($value)) {
+            return $token !== '' ? str_replace($token, '[REDACTED_TOKEN]', $value) : $value;
+        }
+        if (is_array($value)) {
+            $out = [];
+            foreach ($value as $k => $v) {
+                $out[$k] = self::scrubValue($v, $token);
+            }
+
+            return $out;
         }
 
-        $dir = rtrim($this->stateDir, "\\/");
-        clearstatcache(true, $dir);
-        if (is_link($dir) || ! is_dir($dir)) {
-            return null;
-        }
-
-        $infoPath = $dir . DIRECTORY_SEPARATOR . self::INFO_FILE;
-        clearstatcache(true, $infoPath);
-        if (is_link($infoPath) || ! is_file($infoPath) || ! is_readable($infoPath)) {
-            return null;
-        }
-
-        $rawInfo = @file_get_contents($infoPath);
-        if (! is_string($rawInfo)) {
-            return null;
-        }
-
-        try {
-            $info = json_decode($rawInfo, true, 8, JSON_THROW_ON_ERROR);
-        } catch (Throwable) {
-            return null;
-        }
-
-        if (
-            ! is_array($info)
-            || ($info['schema'] ?? null) !== self::IPC_SCHEMA
-            || ($info['host'] ?? null) !== self::LOOPBACK
-            || ! is_int($info['port'] ?? null) || $info['port'] < 1 || $info['port'] > 65535
-            || ! is_int($info['pid'] ?? null) || $info['pid'] < 1
-            || ! is_string($info['token_file'] ?? null)
-            || $info['token_file'] === ''
-            || $info['token_file'] !== basename($info['token_file'])
-            || str_contains($info['token_file'], '/')
-            || str_contains($info['token_file'], '\\')
-            || str_contains($info['token_file'], '..')
-        ) {
-            return null;
-        }
-
-        $tokenPath = $dir . DIRECTORY_SEPARATOR . $info['token_file'];
-        clearstatcache(true, $tokenPath);
-        if (is_link($tokenPath) || ! is_file($tokenPath) || ! is_readable($tokenPath)) {
-            return null;
-        }
-
-        $token = @file_get_contents($tokenPath);
-        if (! is_string($token)) {
-            return null;
-        }
-        $token = trim($token);
-        if ($token === '' || strlen($token) > 512) {
-            return null;
-        }
-
-        return [
-            'port' => $info['port'],
-            'pid' => $info['pid'],
-            'token' => $token,
-        ];
+        return $value;
     }
 }
