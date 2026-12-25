@@ -93,7 +93,7 @@ class AgentObservationTest extends NHAUnitTestCase
      */
     public function testGetPositionIsNullWhenAbsent(): void
     {
-        $this->assertNull((new AgentObservation(1, []))->getPosition());
+        $this->assertNull(new AgentObservation(1, [])->getPosition());
     }
 
     /**
@@ -233,7 +233,7 @@ class AgentObservationTest extends NHAUnitTestCase
      */
     public function testOutBaseKeepsUndeclaredKeysAndSerialisesLosslessly(): void
     {
-        $part = (new ReflectionClass(\NHA\Parts\World::class))->newInstanceWithoutConstructor();
+        $part = new ReflectionClass(\NHA\Parts\World::class)->newInstanceWithoutConstructor();
         $part->fill(['tick' => 3, 'undocumented' => 'kept']);
 
         $this->assertSame(3, $part->tick);

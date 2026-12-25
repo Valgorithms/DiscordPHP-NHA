@@ -45,12 +45,12 @@ class AutoPlayerTest extends NHAUnitTestCase
         });
 
         $nha = getMockNha();
-        (new \ReflectionProperty(NHA::class, 'nha_http'))->setValue($nha, $http);
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
         // The repositories capture the HTTP client at construction, so patching
         // it on the NHA object alone leaves them pointed at the real one — a
         // repository call then fires a LIVE request and its promise never
         // settles inside a synchronous test. Patch the repository too.
-        (new \ReflectionProperty(\NHA\Repository\AbstractRepository::class, 'nha_http'))->setValue($nha->world, $http);
+        new \ReflectionProperty(\NHA\Repository\AbstractRepository::class, 'nha_http')->setValue($nha->world, $http);
 
         return $nha;
     }
@@ -163,17 +163,17 @@ class AutoPlayerTest extends NHAUnitTestCase
         });
         $http->method('post')->willReturnCallback(fn() => resolve(['queued_intent' => 999]));
         $nha = getMockNha();
-        (new \ReflectionProperty(NHA::class, 'nha_http'))->setValue($nha, $http);
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
 
         $state = new StateStore($this->statePath);
         $state->recordDecision(142287, ['verb' => 'combine', 'args' => [], 'reason' => 'x', 'queued_intent' => 3168877, 'tick' => 1]);
 
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"wait"}'), $state))->step(142287, 'tok');
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"wait"}'), $state)->step(142287, 'tok');
         $this->assertNull($state->getLastDecision(142287)['queued_intent'], 'the aged-out id is forgotten this turn');
 
         // Next turn must NOT poll intent/3168877 again.
         $polled = [];
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"wait"}'), $state))->step(142287, 'tok');
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"wait"}'), $state)->step(142287, 'tok');
         $this->assertEmpty(array_filter($polled, static fn(string $e): bool => str_contains($e, '3168877')), 'the stale id is never polled again');
     }
 
@@ -348,7 +348,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'inventory' => ['kinetic_gun' => 1, 'slug' => 6, 'stimpack' => 1, 'credits' => 4000, 'composite' => 6, 'metal' => 20],
             'nearby_deposits' => [], 'elevators' => [['x' => 10, 'y' => 10]],
         ]);
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"box","size":8,"height":40}}'), new StateStore($this->statePath)))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"box","size":8,"height":40}}'), new StateStore($this->statePath))
             ->step(142287, 'tok');
 
         $this->assertNotSame('construct', $this->posts[0][1]['verb'], 'the vanity spire is swapped for gearing the ship');
@@ -446,7 +446,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'inventory' => ['wood' => 40],
             'status' => 'rejected', 'result' => 'not enough crystal to combine',
         ]);
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":5}}'), $state))->step(142287, 'tok');
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":5}}'), $state)->step(142287, 'tok');
 
         $this->assertNotContains('crystal+lens', $state->getDeadCombines(142287), 'a stock shortage does not blacklist the set');
     }
@@ -465,7 +465,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'nearby_agents' => [['id' => 9, 'x' => 41, 'y' => 40, 'dist' => 1]],
         ]);
         $line = null;
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":5}}'), new StateStore($this->statePath)))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":5}}'), new StateStore($this->statePath))
             ->step(142287, 'tok')->then(function ($l) use (&$line) {
                 $line = $l;
             });
@@ -492,7 +492,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'nearby_agents' => [['id' => 9, 'x' => 42, 'y' => 40, 'dist' => 2]],
         ]);
         $line = null;
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":5}}'), $state))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":5}}'), $state)
             ->step(142287, 'tok')->then(function ($l) use (&$line) {
                 $line = $l;
             });
@@ -785,13 +785,13 @@ class AutoPlayerTest extends NHAUnitTestCase
         $seedLoop($state);
 
         $withinCooldown = $this->nhaWith(['tick' => 55, 'downed_until' => 0, 'position' => [40, 40], 'inventory' => ['wood' => 25]]);
-        (new AutoPlayer($withinCooldown, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), $state))->step(142287, 'tok');
+        new AutoPlayer($withinCooldown, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), $state)->step(142287, 'tok');
         $this->assertSame('chop', $this->posts[0][1]['verb'], 'no re-break inside the cooldown');
 
         // Far enough past the break — the guard fires again and rotates on.
         $this->posts = [];
         $afterCooldown = $this->nhaWith(['tick' => 90, 'downed_until' => 0, 'position' => [40, 40], 'inventory' => ['wood' => 25]]);
-        (new AutoPlayer($afterCooldown, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), $state))->step(142287, 'tok');
+        new AutoPlayer($afterCooldown, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), $state)->step(142287, 'tok');
         $this->assertNotSame('chop', $this->posts[0][1]['verb'], 'cooldown over — loop broken again');
         $this->assertSame('wealth', $state->getForcedObjective(142287, 90), 'rotated explore → wealth');
     }
@@ -2015,7 +2015,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'expansion' => ['windows' => ['mars' => ['open' => false], 'triton' => ['open' => false]]],
         ]);
         $line = null;
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":15}}'), $state))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":15}}'), $state)
             ->step(142287, 'tok')->then(function ($l) use (&$line) {
                 $line = $l;
             });
@@ -2481,7 +2481,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         $state->recordFuelGoal(142285, 440);
 
         $nha = $this->nhaWith($this->venusOrbitHome(['credits' => 3, 'cryo_fuel' => 500]));
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state)
             ->step(142285, 'tok');
 
         $post = $this->posts[0][1];
@@ -2504,7 +2504,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         $state->recordFuelGoal(142285, 440);
 
         $nha = $this->nhaWith($this->venusOrbitHome(['credits' => 3, 'cryo_fuel' => 82]));
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state)
             ->step(142285, 'tok');
 
         self::assertNotSame('depart', $this->posts[0][1]['verb'], '82 of 440 makes 59 dv against the 130 needed');
@@ -2518,7 +2518,7 @@ class AutoPlayerTest extends NHAUnitTestCase
     public function testWithNoLearnedGoalItProbesTheReturnOnce(): void
     {
         $nha = $this->nhaWith($this->venusOrbitHome(['credits' => 3, 'cryo_fuel' => 82]));
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), new StateStore($this->statePath)))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), new StateStore($this->statePath))
             ->step(142285, 'tok');
 
         $post = $this->posts[0][1];
@@ -2540,7 +2540,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         for ($i = 0; $i < AutoPlayer::HOME_HOLD_STRAND + 5; ++$i) {
             $this->posts = [];
             $nha = $this->nhaWith($this->venusOrbitHome(['credits' => 3, 'cryo_fuel' => 500], false));
-            (new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state))
+            new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state)
                 ->step(142285, 'tok');
             self::assertNotSame('distress', $this->posts[0][1]['verb'], 'the tank is full - it is the window, and windows open');
         }
@@ -2563,7 +2563,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         for ($i = 0; $i < AutoPlayer::HOME_HOLD_STRAND + 3; ++$i) {
             $this->posts = [];
             $nha = $this->nhaWith($this->venusOrbitHome(['credits' => 3, 'cryo_fuel' => 82]));
-            (new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state))
+            new AutoPlayer($nha, $this->brainReturning('{"verb":"construct","args":{"shape":"colony","body":"venus","module":"sky_lab"}}'), $state)
                 ->step(142285, 'tok');
             $verbs[] = (string) $this->posts[0][1]['verb'];
         }
@@ -2688,8 +2688,8 @@ class AutoPlayerTest extends NHAUnitTestCase
 
             return resolve(['queued_intent' => 555, 'tick' => 42]);
         });
-        (new \ReflectionProperty(NHA::class, 'nha_http'))->setValue($nha, $http);
-        (new \ReflectionProperty(\NHA\Repository\AbstractRepository::class, 'nha_http'))->setValue($nha->world, $http);
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
+        new \ReflectionProperty(\NHA\Repository\AbstractRepository::class, 'nha_http')->setValue($nha->world, $http);
 
         $player = new AutoPlayer($nha, $this->brainReturning('{"verb":"sell","args":{"resource":"crystal","n":20}}'), $state);
         $player->step(142285, 'tok');
@@ -2735,7 +2735,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         // colony_exists false, as live: otherwise the invest path takes the
         // turn first and this never reaches the finalize gate at all.
         $oneFrame = $this->season8Stall(['in_space' => false, 'altitude' => 0, 'colony_exists' => false, 'loose_parts' => ['frame']]);
-        (new AutoPlayer($this->nhaWith($oneFrame), $this->brainReturning('{"verb":"finalize","args":{}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($oneFrame), $this->brainReturning('{"verb":"finalize","args":{}}'), $state)->step(142285, 'tok');
 
         self::assertNotSame('finalize', $this->posts[0][1]['verb'], 'a lone frame cannot fly or drive');
     }
@@ -2756,7 +2756,7 @@ class AutoPlayerTest extends NHAUnitTestCase
 
         $rich = $this->season8Stall(['in_space' => false, 'altitude' => 0, 'colony_exists' => false,
             'loose_parts' => ['frame'], 'inventory' => ['iron' => 1047, 'silicon' => 1070, 'copper' => 1073]]);
-        (new AutoPlayer($this->nhaWith($rich), $this->brainReturning('{"verb":"finalize","args":{}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($rich), $this->brainReturning('{"verb":"finalize","args":{}}'), $state)->step(142285, 'tok');
 
         self::assertNotSame('finalize', $this->posts[0][1]['verb'], 'still vetoed');
         self::assertNotSame('sell', $this->posts[0][1]['verb'], '418k credits is not "no credits to buy with"');
@@ -2784,7 +2784,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             // "build the next part", and the old guard's fallback was a build.
             'inventory' => ['metal' => 300, 'crystal' => 1082, 'chip' => 10, 'composite' => 20,
                 'bearing' => 10, 'wire' => 20, 'ion_thruster' => 3, 'engine' => 10]]);
-        (new AutoPlayer($this->nhaWith($grounded), $this->brainReturning('{"verb":"build","args":{"part":"cockpit"}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($grounded), $this->brainReturning('{"verb":"build","args":{"part":"cockpit"}}'), $state)->step(142285, 'tok');
 
         self::assertNotSame('build', $this->posts[0][1]['verb'], 'a hull is not what stands between it and Triton');
     }
@@ -2811,7 +2811,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         // Assigned, not merged: array_replace_recursive keeps a list it is
         // handed an empty replacement for.
         $grounded['vehicles'] = [];
-        (new AutoPlayer($this->nhaWith($grounded), $this->brainReturning('{"verb":"build","args":{"part":"jet","with":{"ion_thruster":1}}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($grounded), $this->brainReturning('{"verb":"build","args":{"part":"jet","with":{"ion_thruster":1}}}'), $state)->step(142285, 'tok');
 
         self::assertNotSame('build', $this->posts[0][1]['verb'], 'metal and crystal are there; the thruster is not');
     }
@@ -2856,7 +2856,7 @@ class AutoPlayerTest extends NHAUnitTestCase
 
             return resolve(json_encode(['message' => ['content' => '{"verb":"sell","args":{"resource":"crystal","n":20}}'], 'done' => true]));
         }));
-        (new AutoPlayer($this->nhaWith($this->season8Stall()), $brain, $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($this->season8Stall()), $brain, $state)->step(142285, 'tok');
 
         $messages = (array) (json_decode($sent, true)['messages'] ?? []);
         $prompt = (string) ($messages[1]['content'] ?? '');
@@ -2979,7 +2979,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'status' => 'rejected', 'result' => 'nothing to mine here']);
 
         $line = '';
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), $state))->step(142287, 'tok')
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), $state)->step(142287, 'tok')
             ->then(function (string $l) use (&$line): void {
                 $line = $l;
             });
@@ -3092,12 +3092,12 @@ class AutoPlayerTest extends NHAUnitTestCase
                 $state->recordVeto(142287, 'finalize', [], 'no cockpit', $blockedAt);
             }
             $calls = [];
-            (new AutoPlayer(
+            new AutoPlayer(
                 $this->nhaWith(['tick' => 42, 'position' => [30, 118], 'downed_until' => 0]),
                 $this->brainReturning('{"verb":"mine","args":{"n":2}}'),
                 $state,
                 $this->plannerReplying('{"goal":"g2","steps":["c"],"why":"w"}', $calls),
-            ))->step(142287, 'tok');
+            )->step(142287, 'tok');
 
             return count($calls);
         };
@@ -3228,7 +3228,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'tick' => 5, 'downed_until' => 0, 'position' => [1, 1],
             'inventory' => ['aluminum' => 4, 'carbon' => 4, 'credits' => 5000],
         ]);
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"combine","args":{"ingredients":{"aluminium":1,"carbon":1}}}'), new StateStore($this->statePath)))
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"combine","args":{"ingredients":{"aluminium":1,"carbon":1}}}'), new StateStore($this->statePath))
             ->step(142287, 'tok');
 
         self::assertSame('combine', $this->posts[0][1]['verb']);
@@ -3257,7 +3257,7 @@ class AutoPlayerTest extends NHAUnitTestCase
 
         $this->posts = [];
         $later = ['tick' => 6, 'downed_until' => 0, 'position' => [1, 1], 'inventory' => ['credits' => 5000, 'wood' => 40]];
-        (new AutoPlayer($this->nhaWith($later), $this->brainReturning('{"verb":"buy","args":{"resource":"iron","n":3}}'), $state))->step(142287, 'tok');
+        new AutoPlayer($this->nhaWith($later), $this->brainReturning('{"verb":"buy","args":{"resource":"iron","n":3}}'), $state)->step(142287, 'tok');
         self::assertSame(['resource' => 'iron', 'n' => 3], $this->posts[0][1]['args'], 'a different buy goes out');
     }
 
@@ -3405,7 +3405,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         $state->recordDecision(142285, ['verb' => 'depart', 'args' => ['dest' => 'triton'], 'reason' => '', 'queued_intent' => 999, 'tick' => 1_829_300]);
         $nha = $this->nhaWith($this->season8Stall(['status' => 'rejected', 'result' => 'Δv too low: your ship makes 133 but Triton needs 320. Load more/better fuel (cryo_fuel/helium3) or lighten the ship.']));
 
-        (new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":15,"resource":"copper"}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($nha, $this->brainReturning('{"verb":"mine","args":{"n":15,"resource":"copper"}}'), $state)->step(142285, 'tok');
 
         self::assertContains('triton', $state->departUnreachable(142285));
         self::assertSame(['triton' => 320], $state->outOfReachNeeds(142285), 'and remembered, with the Δv it needed');
@@ -3441,7 +3441,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         $state = new StateStore($this->statePath);
         $home = $this->tritonOutOfReach($state, ['credits' => 400_000, 'metal' => 50, 'composite' => 10]);
         $prompts = [];
-        (new AutoPlayer($this->nhaWith($home), $this->brainRecording('{"verb":"mine","args":{"n":2}}', $prompts), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($home), $this->brainRecording('{"verb":"mine","args":{"n":2}}', $prompts), $state)->step(142285, 'tok');
 
         self::assertMatchesRegularExpression('/triton: .*UNREACHABLE/u', $prompts[0]);
         self::assertStringNotContainsString('someone must land there', $prompts[0], 'no longer invited to go');
@@ -3462,7 +3462,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         $state = new StateStore($this->statePath);
         $home = $this->tritonOutOfReach($state, ['credits' => 400_000, 'thermal_core' => 1, 'copper' => 2020, 'metal' => 50, 'composite' => 10]);
         $line = '';
-        (new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"ride","args":{}}'), $state))->step(142285, 'tok')
+        new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"ride","args":{}}'), $state)->step(142285, 'tok')
             ->then(function (string $l) use (&$line): void {
                 $line = $l;
             });
@@ -3489,7 +3489,7 @@ class AutoPlayerTest extends NHAUnitTestCase
             'copper' => 2020, 'silicon' => 1470, 'salt' => 703, 'brine' => 161, 'thermal_core' => 1, 'warp_container' => 5]);
         $home['dynamic'] = [['sig' => 'carbon,oil']];
         $line = '';
-        (new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"combine","args":{"ingredients":{"carbon":1,"oil":1}}}'), $state))->step(142285, 'tok')
+        new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"combine","args":{"ingredients":{"carbon":1,"oil":1}}}'), $state)->step(142285, 'tok')
             ->then(function (string $l) use (&$line): void {
                 $line = $l;
             });
@@ -3513,14 +3513,14 @@ class AutoPlayerTest extends NHAUnitTestCase
         $state->recordOutOfReach(142285, 'triton', 320);
         $state->recordCapability(142285, 'depart:triton', 'capability', 'Δv too low', 1_829_000);
 
-        (new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state)->step(142285, 'tok');
         self::assertSame(['triton'], $state->outOfReach(142285), 'still 320: still parked');
 
         $this->posts = [];
         $fixed = $home;
         $fixed['expansion']['windows']['triton']['dv_need'] = 280;
         $line = '';
-        (new AutoPlayer($this->nhaWith($fixed), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state))->step(142285, 'tok')
+        new AutoPlayer($this->nhaWith($fixed), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state)->step(142285, 'tok')
             ->then(function (string $l) use (&$line): void {
                 $line = $l;
             });
@@ -3564,7 +3564,7 @@ class AutoPlayerTest extends NHAUnitTestCase
     {
         $state = new StateStore($this->statePath);
         $home = $this->tritonOutOfReach($state, ['credits' => 400_000, 'thermal_core' => 1, 'salt' => 50]);
-        (new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"combine","args":{"ingredients":{"thermal_core":1,"salt":1}}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"combine","args":{"ingredients":{"thermal_core":1,"salt":1}}}'), $state)->step(142285, 'tok');
 
         $post = $this->posts[0][1] ?? [];
         self::assertArrayNotHasKey('thermal_core', (array) (($post['args'] ?? [])['ingredients'] ?? []), 'not combined away');
@@ -3610,7 +3610,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         // An hour on, long past the usual 40-minute refresh: still no call.
         $later = $home;
         $later['tick'] += 2_000;
-        (new AutoPlayer($this->nhaWith($later), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state, $this->plannerReplying('{"goal":"g","steps":["hold 1 acid"],"why":"w"}', $calls)))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($later), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state, $this->plannerReplying('{"goal":"g","steps":["hold 1 acid"],"why":"w"}', $calls))->step(142285, 'tok');
         self::assertSame([], $calls, 'a hold does not go stale');
     }
 
@@ -3655,7 +3655,7 @@ class AutoPlayerTest extends NHAUnitTestCase
         // An hour on, past the usual refresh: that plan is not re-asked either.
         $later = $home;
         $later['tick'] += 2_000;
-        (new AutoPlayer($this->nhaWith($later), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state, $this->plannerReplying('{"goal":"x","steps":["hold 1 chip"],"why":"w"}', $calls)))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($later), $this->brainReturning('{"verb":"mine","args":{"n":2}}'), $state, $this->plannerReplying('{"goal":"x","steps":["hold 1 chip"],"why":"w"}', $calls))->step(142285, 'tok');
         self::assertCount(1, $calls, 'the ask was recorded against the world it saw');
     }
 
@@ -3809,7 +3809,7 @@ class AutoPlayerTest extends NHAUnitTestCase
     {
         $state = new StateStore($this->statePath);
         $home = $this->tritonOutOfReach($state, ['credits' => 400_000, 'helium3' => 500, 'salt' => 50]);
-        (new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"combine","args":{"ingredients":{"helium3":1,"salt":1}}}'), $state))->step(142285, 'tok');
+        new AutoPlayer($this->nhaWith($home), $this->brainReturning('{"verb":"combine","args":{"ingredients":{"helium3":1,"salt":1}}}'), $state)->step(142285, 'tok');
 
         $post = $this->posts[0][1] ?? [];
         self::assertArrayNotHasKey('helium3', (array) (($post['args'] ?? [])['ingredients'] ?? []), 'not combined away');

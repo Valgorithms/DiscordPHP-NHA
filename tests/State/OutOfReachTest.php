@@ -49,7 +49,7 @@ class OutOfReachTest extends NHAUnitTestCase
         @mkdir(dirname($this->path), 0o777, true);
         file_put_contents($this->path, json_encode(['agent_out_of_reach' => ['7' => ['triton']]]));
 
-        self::assertSame(['triton' => 0], (new StateStore($this->path))->outOfReachNeeds(7));
+        self::assertSame(['triton' => 0], new StateStore($this->path)->outOfReachNeeds(7));
     }
 
     /**

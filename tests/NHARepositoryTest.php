@@ -84,7 +84,7 @@ class NHARepositoryTest extends NHAUnitTestCase
             $headers,
         )->willReturn(resolve([]));
         $nha = $this->getNha();
-        (new \ReflectionProperty(NHA::class, 'nha_http'))->setValue($nha, $http);
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
         $nha->setAgentToken($ambient);
 
         $nha->observe(42, $explicit);
@@ -209,7 +209,7 @@ class NHARepositoryTest extends NHAUnitTestCase
         $nha->observe(142287);
 
         $this->assertSame(['x' => 30, 'y' => 118, 'updated_at' => $store->getAgentPosition(142287)['updated_at'], 'tick' => 1099632], $store->getAgentPosition(142287));
-        $this->assertSame(30, (new \NHA\StateStore($path))->getAgentPosition(142287)['x'], 'persisted to disk');
+        $this->assertSame(30, new \NHA\StateStore($path)->getAgentPosition(142287)['x'], 'persisted to disk');
 
         @unlink($path);
         @rmdir(dirname($path));
