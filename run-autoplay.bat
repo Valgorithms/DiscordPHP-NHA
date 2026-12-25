@@ -11,7 +11,7 @@ cd /d "%~dp0"
 
 :loop
 echo [run-autoplay] starting %DATE% %TIME%
-php autoplay.php %*
+php -d memory_limit=-1 -d display_errors=On -d log_errors=On -d error_log=stderr autoplay.php %*
 echo [run-autoplay] autoplay.php exited (code %ERRORLEVEL%) - restarting in 3s, Ctrl+C to stop
 timeout /t 3 /nobreak >nul
 goto loop

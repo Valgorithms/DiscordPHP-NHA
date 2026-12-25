@@ -24,8 +24,12 @@ use NHA\Bot\AutoplayLoop;
 use NHA\Bot\ChannelRelay;
 use NHA\Bot\ChatCommands;
 use NHA\Bot\Env;
+use NHA\Bot\MeshCommands;
 use NHA\Bot\Replies;
 use NHA\Bot\SlashCommands;
+use NHA\Mesh\MeshConfig;
+use NHA\Mesh\MeshRuntime;
+use NHA\Mesh\RigmeshBridge;
 
 use function React\Promise\set_rejection_handler;
 
@@ -86,21 +90,49 @@ $streamHandler = new StreamHandler('php://stdout', Level::Debug);
 $streamHandler->setFormatter(new LineFormatter(null, null, true, true, true));
 $logger = new Logger('NHA', [$streamHandler]);
 
-$nha = new NHA([
+$discordToken = (string) (getenv('TOKEN') ?: '');
+$ownerId = Env::string('OWNER_ID');
+$meshConfig = MeshConfig::fromEnv($_ENV + getenv(), MeshConfig::DEFAULT_PEER_ID, defaultRamCache: true);
+$meshRuntime = MeshRuntime::create(
+    config: $meshConfig,
+    baseDir: $baseDir,
+    ownerId: $ownerId,
+    statePath: $baseDir . '/var/state.json',
+    logger: $logger,
+);
+$auditTrail = $meshRuntime->auditTrail();
+
+$nhaOptions = [
     'logger' => $logger,
-    'token' => getenv('TOKEN'),
+    'token' => $discordToken,
     'prefix' => '!',
     'disableVoiceClient' => true,
     'nha_base_url' => Env::string('NHA_BASE_URL') ?? '',
-]);
+];
+if (($meshCacheConfig = $meshRuntime->cacheConfig()) !== null) {
+    $nhaOptions['cache'] = $meshCacheConfig;
+}
+
+$nha = new NHA($nhaOptions);
 
 // Relay a fatal error / unhandled rejection to the error channel, if configured.
-$reportFatalError = function (\Throwable $e) use ($nha, $errorChannelId, $logger): void {
-    $logger->warning("Unhandled error: {$e->getMessage()} [{$e->getFile()}:{$e->getLine()}]");
+$state = new StateStore($baseDir . '/var/state.json');
+if ($token = $state->getDefaultAgentToken()) {
+    $nha->setAgentToken($token);
+}
+
+$reportFatalError = function (\Throwable $e) use ($nha, $errorChannelId, $logger, $discordToken, $state): void {
+    $secrets = array_values(array_filter([
+        $discordToken,
+        (string) ($state->getDefaultAgentToken() ?? ''),
+        (string) (getenv('NHA_TOKEN') ?: ''),
+    ], static fn(string $s): bool => $s !== ''));
+    $safeMsg = RigmeshBridge::scrubSecrets($e->getMessage(), $secrets);
+    $logger->warning("Unhandled error: {$safeMsg} [{$e->getFile()}:{$e->getLine()}]");
 
     if ($errorChannelId) {
         $nha->getChannel($errorChannelId)?->sendMessage(NHA::createBuilder()->addComponent(Container::new()->addComponents([
-            TextDisplay::new("⚠️ **Unhandled error**: {$e->getMessage()} [{$e->getFile()}:{$e->getLine()}]"),
+            TextDisplay::new("⚠️ **Unhandled error**: {$safeMsg} [{$e->getFile()}:{$e->getLine()}]"),
         ])));
     }
 };
@@ -108,11 +140,6 @@ set_rejection_handler($reportFatalError);
 set_exception_handler($reportFatalError);
 
 // --- state + optional LLM brain ------------------------------------------
-
-$state = new StateStore($baseDir . '/var/state.json');
-if ($token = $state->getDefaultAgentToken()) {
-    $nha->setAgentToken($token);
-}
 
 // Only wired when OLLAMA_URL points at a running `ollama serve`. A bare origin
 // (http://host:11434) uses Ollama's native API; a URL ending in /v1 uses the
@@ -142,16 +169,18 @@ $replies = new Replies($nha);
 // --- interfaces ---------------------------------------------------------
 
 // Chat commands (the `!nha` prefix tree) can register immediately.
-(new ChatCommands($nha, $commands, $replies))->register();
+new ChatCommands($nha, $commands, $replies)->register();
 
 // Slash commands need both the gateway and the application ready.
 $slash = new SlashCommands($nha, $commands, $state, $replies);
+$meshCommands = new MeshCommands($nha, $meshRuntime, $state);
 $ready = ['init' => false, 'application-init' => false];
-$maybeStartSlash = function () use (&$ready, $nha, $slash): void {
+$maybeStartSlash = function () use (&$ready, $nha, $slash, $meshCommands): void {
     if (! $ready['init'] || ! $ready['application-init']) {
         return;
     }
     $slash->register();
+    $meshCommands->register();
     $nha->updatePresence(new Activity($nha, ['name' => 'nha.recluse.lol', 'type' => 0]));
 };
 $nha->once('init', function () use (&$ready, $maybeStartSlash): void {
@@ -165,7 +194,7 @@ $nha->once('application-init', function () use (&$ready, $maybeStartSlash): void
 
 // Two-way Discord ↔ world bridge for the default agent.
 if ($channelId) {
-    (new ChannelRelay($nha, $state, $channelId, Env::float('NHA_POLL_INTERVAL', 5)))->start();
+    new ChannelRelay($nha, $state, $channelId, Env::float('NHA_POLL_INTERVAL', 5))->start();
 }
 
 // The autonomous LLM play loop (defaults ON when a brain is configured).
@@ -173,7 +202,43 @@ if ($autoPlayer) {
     if (Env::flag('NHA_AUTOPLAY')) {
         $state->setAutoplay(true);
     }
-    (new AutoplayLoop($nha, $state, $autoPlayer, $brainChannelId, Env::float('NHA_AUTOPLAY_INTERVAL', 15)))->start();
+    new AutoplayLoop($nha, $state, $autoPlayer, $brainChannelId, Env::float('NHA_AUTOPLAY_INTERVAL', 15))->start();
+}
+
+$auditTrail->record('system', 'bot.start', 'observe', 'ok', [
+    'ram_cache' => $meshRuntime->cacheFactory() !== null,
+    'shard_id' => $meshConfig->shardId,
+    'shard_count' => $meshConfig->shardCount,
+], actorPrefix: 'nha');
+
+$cleanedUp = false;
+$shutdown = static function () use (&$cleanedUp, $auditTrail, $meshRuntime, $logger): void {
+    if ($cleanedUp) {
+        return;
+    }
+    $cleanedUp = true;
+    $logger->info('[rigmesh] shutting down NHA bot');
+    $auditTrail->record('system', 'bot.shutdown', 'observe', 'ok', actorPrefix: 'nha');
+    $meshRuntime->shutdown();
+};
+
+register_shutdown_function($shutdown);
+if (function_exists('sapi_windows_set_ctrl_handler')) {
+    @sapi_windows_set_ctrl_handler(static function () use ($shutdown, $nha): void {
+        $shutdown();
+        $nha->close();
+    });
+}
+foreach ([\defined('SIGINT') ? SIGINT : null, \defined('SIGTERM') ? SIGTERM : null] as $signal) {
+    if ($signal !== null && function_exists('pcntl_signal')) {
+        try {
+            $nha->getLoop()->addSignal($signal, static function () use ($shutdown, $nha): void {
+                $shutdown();
+                $nha->close();
+            });
+        } catch (\Throwable) {
+        }
+    }
 }
 
 $nha->run();

@@ -76,7 +76,7 @@ Omitting `agent` (or using `0`) reads all agents as before.
 
 ## Tests
 
-Run `composer unit` for the fixture-based suite. Its mock client uses an in-memory Discord bootstrap and
+Run `composer unit` for the fixture-based suite. Run `composer rigmesh:selftest` (`php bin/rigmesh-selftest.php`) to verify the Rigmesh RAM cache, Ed25519-signed audit trail, shard coordinator, chunked backup allowlist, and local IPC probe without Discord or NHA tokens. Its mock client uses an in-memory Discord bootstrap and
 rejects unmatched NHA requests without a network driver. It does not load `.env` by default. Legacy live-test
 helpers require the explicit test-only environment flag `NHA_LIVE_TESTS=1` and Discord bot `TOKEN`
 (the agent's `NHA_TOKEN` is separate); use them only with authorization
@@ -169,9 +169,7 @@ same `OLLAMA_*` / `NHA_AUTOPLAY_INTERVAL` env, reads the agent token from `var/s
 `NHA_AUTOPLAY_DRY=1` to decide-and-print without submitting. `run-autoplay.sh` / `run-autoplay.bat` wrap it
 in a restart-on-exit supervisor so a hard crash doesn't end the run.
 
-For the compiled runner on Windows, `autoplay-watchdog.ps1` starts it when it is not running and restarts it
-when its log has been silent for 10 minutes (it writes a line every turn, so silence means hung). Each start
-first appends `var/autoplay.log` to `var/autoplay.prev.log`; what the watchdog does goes to `var/watchdog.log`.
+For the Windows autoplay runner, `autoplay-watchdog.ps1` starts `php -d memory_limit=-1 -d display_errors=On -d log_errors=On -d error_log=stderr autoplay.php` when it is not running (matching the running `php.exe` process by `CommandLine` containing this checkout's `autoplay.php` path) and restarts it when its log has been silent for 10 minutes (it writes a line every turn, so silence means hung). Each start first appends `var/autoplay.log` to `var/autoplay.prev.log`; what the watchdog does goes to `var/watchdog.log`.
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File autoplay-watchdog.ps1 -Install    # every 5 min and at logon

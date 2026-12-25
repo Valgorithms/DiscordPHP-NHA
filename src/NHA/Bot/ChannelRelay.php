@@ -17,7 +17,6 @@ use Discord\Parts\Channel\Message;
 use Discord\WebSockets\Event;
 use NHA\NHA;
 use NHA\StateStore;
-use React\EventLoop\Loop;
 
 /**
  * Two-way bridge between the default agent and one Discord channel:
@@ -44,34 +43,39 @@ final class ChannelRelay
 
     public function start(): void
     {
-        Loop::get()->addPeriodicTimer($this->pollInterval, function (): void {
+        $this->nha->getLoop()->addPeriodicTimer($this->pollInterval, function (): void {
             $agentId = $this->state->getDefaultAgent();
             if (! $agentId) {
                 return;
             }
 
-            $this->nha->observe($agentId)->then(function ($obs): void {
-                $messages = $obs->getMessages();
-                $newMessage = array_slice($messages, $this->seenMessageCount) !== [];
-                $this->seenMessageCount = count($messages);
+            $this->nha->observe($agentId)->then(
+                function ($obs): void {
+                    $messages = $obs->getMessages();
+                    $newMessage = array_slice($messages, $this->seenMessageCount) !== [];
+                    $this->seenMessageCount = count($messages);
 
-                $newThreat = false;
-                foreach ($obs->getThreats() as $threat) {
-                    $threatTick = (int) (((array) $threat)['tick'] ?? 0);
-                    if ($threatTick > $this->seenThreatTick) {
-                        $this->seenThreatTick = $threatTick;
-                        $newThreat = true;
+                    $newThreat = false;
+                    foreach ($obs->getThreats() as $threat) {
+                        $threatTick = (int) (((array) $threat)['tick'] ?? 0);
+                        if ($threatTick > $this->seenThreatTick) {
+                            $this->seenThreatTick = $threatTick;
+                            $newThreat = true;
+                        }
                     }
-                }
 
-                if (! $newMessage && ! $newThreat) {
-                    return;
-                }
+                    if (! $newMessage && ! $newThreat) {
+                        return;
+                    }
 
-                $this->nha->getChannel($this->channelId)?->sendMessage(
-                    NHA::createBuilder()->addComponent($obs->toContainer($this->nha)),
-                );
-            });
+                    $this->nha->getChannel($this->channelId)?->sendMessage(
+                        NHA::createBuilder()->addComponent($obs->toContainer($this->nha)),
+                    );
+                },
+                function (\Throwable $e): void {
+                    $this->nha->logger?->warning('[relay] observe failed: ' . $e->getMessage());
+                },
+            );
         });
 
         $this->nha->on(Event::MESSAGE_CREATE, function (Message $message): void {
@@ -83,7 +87,12 @@ final class ChannelRelay
             }
 
             if ($agentId = $this->state->getDefaultAgent()) {
-                $this->nha->say($agentId, $message->content);
+                $this->nha->say($agentId, $message->content)->then(
+                    null,
+                    function (\Throwable $e): void {
+                        $this->nha->logger?->warning('[relay] say failed: ' . $e->getMessage());
+                    },
+                );
             }
         });
     }

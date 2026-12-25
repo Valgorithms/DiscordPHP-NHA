@@ -58,7 +58,7 @@ final class Env
                 continue;
             }
             [$name, $value] = array_map('trim', explode('=', $line, 2));
-            if ($name !== '' && ! array_key_exists($name, $_ENV)) {
+            if ($name !== '' && ! array_key_exists($name, $_ENV) && getenv($name) === false) {
                 putenv("{$name}={$value}");
             }
         }

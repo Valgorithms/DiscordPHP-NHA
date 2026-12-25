@@ -83,13 +83,16 @@ final class SlashCommands
     /** Freshen the current command set, then (re)register everything that changed. */
     public function register(): void
     {
-        $this->nha->application->commands->freshen()->then(function (GlobalCommandRepository $existing): void {
-            $this->existing = $existing;
-            $this->signatures = $this->state->getCommandSignatures();
+        $this->nha->application->commands->freshen()->then(
+            function (GlobalCommandRepository $existing): void {
+                $this->existing = $existing;
+                $this->signatures = $this->state->getCommandSignatures();
 
-            $this->registerNhaGroup();
-            $this->registerStandalone();
-        });
+                $this->registerNhaGroup();
+                $this->registerStandalone();
+            },
+            fn(\Throwable $e) => $this->nha->logger?->error("[GLOBAL APPLICATION COMMAND] Failed to freshen commands: {$e->getMessage()}"),
+        );
     }
 
     // --- /nha <sub> ----------------------------------------------------------
@@ -173,7 +176,10 @@ final class SlashCommands
         ];
 
         $this->nha->listenCommand('nha', function (Interaction $interaction): PromiseInterface {
-            $chosen = $interaction->data->options->first();
+            $chosen = $interaction->data?->options?->first();
+            if ($chosen === null) {
+                return $this->replies->toInteraction($interaction, reject(new \InvalidArgumentException('Missing `/nha` sub-command.')));
+            }
             $args = Replies::flattenOptions($chosen->options ?? []);
 
             return $this->replies->toInteraction($interaction, $this->dispatchNha($chosen->name, $args, (string) $interaction->user->id));
