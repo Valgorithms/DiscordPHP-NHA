@@ -31,6 +31,7 @@
         "team-reflex/discord-php": "dev-master",
         "discord-php/http": "dev-master as 10.9.10",
         "guzzlehttp/guzzle": "^7.9",
+        "valgorithms/rigmesh-client-php": "^0.1 || dev-master",
         "valgorithms/rigmesh-protocol": "dev-master",
         "valgorithms/rigmesh-security": "dev-master",
         "valgorithms/rigmesh-transport": "dev-master",
@@ -74,6 +75,10 @@
     "minimum-stability": "dev",
     "prefer-stable": true,
     "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-client-php.git"
+        },
         {
             "type": "vcs",
             "url": "https://github.com/Valgorithms/rigmesh-protocol.git"
