@@ -201,7 +201,7 @@ class Commands
         // constructor) for every caller, so no persistence is needed here. The
         // context's token flows into the container so its quick-action buttons
         // act as whoever ran the observe.
-        return $this->nha->observe($ctx->agentId)->then(
+        return $this->nha->observe($ctx->agentId, $ctx->token ?? '')->then(
             fn(AgentObservation $obs) => NHA::createBuilder()->addComponent($obs->toContainer($this->nha, $ctx->token)),
         );
     }

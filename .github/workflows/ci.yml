@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.3', '8.4']
+        php: ['8.6']
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,27 +21,25 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: mbstring, zlib
+          extensions: mbstring, zlib, sodium
           coverage: none
 
-      # composer.json wires ../DiscordPHP and ../DiscordPHP-Http as path repos
-      # (dev-master). Clone them alongside the checkout so resolution matches
-      # local dev instead of falling through to Packagist.
-      - name: Fetch sibling libraries
-        run: |
-          git clone --depth 1 https://github.com/discord-php/DiscordPHP.git ../DiscordPHP
-          git clone --depth 1 https://github.com/discord-php/DiscordPHP-Http.git ../DiscordPHP-Http
-
+      # Sibling checkouts are used when available; composer.json resolves
+      # team-reflex/discord-php and discord-php/http from Packagist unless
+      # configured via global path repos (matching commit 787e8c41).
       - name: Install dependencies
         run: COMPOSER_ROOT_VERSION=dev-main composer install --no-interaction --prefer-dist --no-progress
 
       - name: Lint (php -l)
         run: |
-          find src tests bot.php autoplay.php play_nha.php -name '*.php' -print0 \
+          find src tests bin bot.php autoplay.php play_nha.php -name '*.php' -print0 \
             | xargs -0 -n1 -P4 php -l > /dev/null
 
       - name: PHPUnit
         run: composer unit
 
+      - name: Rigmesh self-test
+        run: php bin/rigmesh-selftest.php
+
       - name: Code style (php-cs-fixer)
-        run: vendor/bin/php-cs-fixer fix --dry-run --diff
+        run: vendor/bin/php-cs-fixer fix --dry-run --diff --allow-unsupported-php-version yes

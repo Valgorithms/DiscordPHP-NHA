@@ -247,7 +247,7 @@ class AgentObservation implements JsonSerializable
             : fn(string $verb, array $args = []) => $nha->intent($this->agentId, $verb, $args);
 
         // After any quick-action, re-observe and refresh the message in place.
-        $refresh = fn($interaction) => $nha->observe($this->agentId)->then(
+        $refresh = fn($interaction) => $nha->observe($this->agentId, $token ?? '')->then(
             fn(self $obs) => $interaction->updateMessage(NHA::createBuilder()->addComponent($obs->toContainer($nha, $token))),
         );
         $act = fn(callable $verb) => fn($i) => $verb($i)->then(fn() => $refresh($i));

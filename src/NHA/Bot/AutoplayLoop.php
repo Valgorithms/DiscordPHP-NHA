@@ -18,7 +18,6 @@ use Discord\Builders\Components\TextDisplay;
 use NHA\Brain\AutoPlayer;
 use NHA\NHA;
 use NHA\StateStore;
-use React\EventLoop\Loop;
 
 /**
  * The autonomous LLM play loop: while `isAutoplayEnabled()`, every
@@ -49,7 +48,7 @@ final class AutoplayLoop
 
     public function start(): void
     {
-        Loop::get()->addPeriodicTimer($this->interval, function (): void {
+        $this->nha->getLoop()->addPeriodicTimer($this->interval, function (): void {
             if ($this->busy || ! $this->state->isAutoplayEnabled()) {
                 return;
             }

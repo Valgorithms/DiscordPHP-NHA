@@ -3,8 +3,8 @@
     Keeps the headless NHA autoplay runner alive.
 
 .DESCRIPTION
-    Starts the compiled runner (bin\build\autoplay\windows\windows-x64.exe) when it
-    is not running, and restarts it when its log has been silent for -StaleMinutes.
+    Starts the headless PHP autoplay runner (autoplay.php) when it is not running,
+    and restarts it when its log has been silent for -StaleMinutes.
     The runner writes a line every turn (15 s by default), even when a turn fails or
     is skipped, so a silent log means it is hung.
 
@@ -17,7 +17,7 @@
     truncates it. What the watchdog does goes to var\watchdog.log.
 
     While var\watchdog.pause exists the watchdog does nothing. Create it before
-    stopping the runner to rebuild it (composer phpacker), and delete it after.
+    stopping the runner for maintenance, and delete it after.
 
 .PARAMETER StaleMinutes
     How long the log may stay silent before the runner counts as hung.
@@ -61,7 +61,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $TaskName = 'NHA autoplay watchdog'
 $Root = $PSScriptRoot
-$Exe = Join-Path $Root 'bin\build\autoplay\windows\windows-x64.exe'
+$Script = Join-Path $Root 'autoplay.php'
+$Php = if (Test-Path -LiteralPath 'C:\php\php.exe') {
+    'C:\php\php.exe'
+} else {
+    $cmd = Get-Command php.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $cmd.Source } else { 'php' }
+}
+$PhpArgs = @('-d', 'memory_limit=-1', '-d', 'display_errors=On', '-d', 'log_errors=On', '-d', 'error_log=stderr', "`"$Script`"")
 $Var = Join-Path $Root 'var'
 $Log = Join-Path $Var 'autoplay.log'
 $ErrLog = Join-Path $Var 'autoplay.err.log'
@@ -96,13 +103,16 @@ if ($Uninstall) {
 if (Test-Path -LiteralPath $Pause) {
     return
 }
-if (-not (Test-Path -LiteralPath $Exe)) {
-    Write-Watch "no runner at $Exe - build it with composer phpacker"
+if (-not (Test-Path -LiteralPath $Script)) {
+    Write-Watch "no runner script at $Script"
     return
 }
 
-# By its full path: sibling projects run their own windows-x64.exe.
-$running = @(Get-CimInstance Win32_Process -Filter "Name = 'windows-x64.exe'" | Where-Object { $_.ExecutablePath -eq $Exe })
+# Match the running php.exe process by CommandLine containing this checkout's autoplay.php path.
+$escapedScript = [regex]::Escape($Script)
+$running = @(Get-CimInstance Win32_Process -Filter "Name = 'php.exe'" | Where-Object {
+    $_.CommandLine -and ($_.CommandLine -match $escapedScript)
+})
 if ($running.Count -gt 0) {
     # A start truncates the log, so a runner that has just started is not stale.
     $quiet = if (Test-Path -LiteralPath $Log) { (Get-Date) - (Get-Item -LiteralPath $Log).LastWriteTime } else { [TimeSpan]::Zero }
@@ -111,7 +121,7 @@ if ($running.Count -gt 0) {
     }
     Write-Watch ('runner {0} silent for {1:N0} min - restarting it' -f (($running | ForEach-Object { $_.ProcessId }) -join ', '), $quiet.TotalMinutes)
     $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    # The exe's file lock outlives the process for a few seconds.
+    # Allow the OS driver lock and log handles to settle before starting the replacement.
     Start-Sleep -Seconds 6
 } else {
     Write-Watch 'runner not running - starting it'
@@ -128,6 +138,6 @@ if (Test-Path -LiteralPath $Log) {
     }
 }
 
-$process = Start-Process -FilePath $Exe -WorkingDirectory $Root -WindowStyle Hidden `
+$process = Start-Process -FilePath $Php -ArgumentList $PhpArgs -WorkingDirectory $Root -WindowStyle Hidden `
     -RedirectStandardOutput $Log -RedirectStandardError $ErrLog -PassThru
 Write-Watch "started runner $($process.Id)"

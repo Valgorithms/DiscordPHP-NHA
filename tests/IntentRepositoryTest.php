@@ -21,7 +21,7 @@ class IntentRepositoryTest extends NHAUnitTestCase
         $http->method('get')->willReturnCallback($get);
 
         $nha = getMockNha();
-        (new \ReflectionProperty(NHA::class, 'nha_http'))->setValue($nha, $http);
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
 
         return $nha;
     }

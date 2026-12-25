@@ -38,13 +38,13 @@ class PlanStateTraitTest extends NHAUnitTestCase
     public function testAPlanStartsAtItsFirstStepAndSurvivesAReload(): void
     {
         $this->planned();
-        $plan = (new StateStore($this->path))->plan(7);
+        $plan = new StateStore($this->path)->plan(7);
 
         self::assertSame('found triton', $plan['goal']);
         self::assertSame(0, $plan['step']);
         self::assertSame(1_000, $plan['set_at']);
         self::assertSame('home', $plan['where']);
-        self::assertNull((new StateStore($this->path))->plan(8));
+        self::assertNull(new StateStore($this->path)->plan(8));
     }
 
     /**

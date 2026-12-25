@@ -65,7 +65,7 @@ class StateStoreTest extends NHAUnitTestCase
         mkdir(dirname($this->path));
         foreach (['{}', '[]'] as $contents) {
             file_put_contents($this->path, $contents);
-            $this->assertNull((new StateStore($this->path))->getDefaultAgent());
+            $this->assertNull(new StateStore($this->path)->getDefaultAgent());
         }
     }
 
@@ -76,7 +76,7 @@ class StateStoreTest extends NHAUnitTestCase
         $store = new StateStore($this->path);
 
         $this->assertTrue($store->acquireAutoplayLease('fresh-fixture'));
-        $this->assertSame('fresh-fixture', (new StateStore($this->path))->autoplayLeaseHolder());
+        $this->assertSame('fresh-fixture', new StateStore($this->path)->autoplayLeaseHolder());
     }
 
     public function testFailedEncodingPreservesThePreviousState(): void
@@ -90,7 +90,7 @@ class StateStoreTest extends NHAUnitTestCase
             $this->fail('Encoding errors must be surfaced.');
         } catch (\JsonException $e) {
             $this->assertSame($before, file_get_contents($this->path));
-            $this->assertSame('fixture-token', (new StateStore($this->path))->getDefaultAgentToken());
+            $this->assertSame('fixture-token', new StateStore($this->path)->getDefaultAgentToken());
         }
     }
 
@@ -433,7 +433,7 @@ class StateStoreTest extends NHAUnitTestCase
 
         $store->clearQueuedIntent(7);
 
-        $last = (new StateStore($this->path))->getLastDecision(7);
+        $last = new StateStore($this->path)->getLastDecision(7);
         $this->assertNull($last['queued_intent'], 'the settled/aged-out id is forgotten');
         $this->assertSame('combine', $last['verb'], 'the rest of the decision is untouched');
         $this->assertSame(10, $last['tick']);
@@ -450,7 +450,7 @@ class StateStoreTest extends NHAUnitTestCase
         // A newer decision already replaced the id we were polling — do not wipe it.
         $store->clearQueuedIntent(7, 555);
 
-        $this->assertSame(999, (new StateStore($this->path))->getLastDecision(7)['queued_intent']);
+        $this->assertSame(999, new StateStore($this->path)->getLastDecision(7)['queued_intent']);
     }
 
     /**
@@ -464,7 +464,7 @@ class StateStoreTest extends NHAUnitTestCase
         $store->recordCombineSignature(7, 'glass+wood'); // dupe
         $store->recordCombineSignature(7, '   ');        // blank ignored
 
-        $this->assertSame(['glass+wood', 'iron+wood'], (new StateStore($this->path))->getTriedCombineSignatures(7));
+        $this->assertSame(['glass+wood', 'iron+wood'], new StateStore($this->path)->getTriedCombineSignatures(7));
         $this->assertSame([], $store->getTriedCombineSignatures(999), 'other agents are unaffected');
     }
 
@@ -487,7 +487,7 @@ class StateStoreTest extends NHAUnitTestCase
         $this->assertTrue($store->noteInventorPoints(7, 84));
 
         // A fresh reader sees the same recent-gain window.
-        $this->assertTrue((new StateStore($this->path))->noteInventorPoints(7, 84));
+        $this->assertTrue(new StateStore($this->path)->noteInventorPoints(7, 84));
     }
 
     /**
@@ -517,7 +517,7 @@ class StateStoreTest extends NHAUnitTestCase
         $store->recordDeadCombine(7, 'glass+wood'); // dupe
         $store->recordDeadCombine(7, '  ');         // blank ignored
 
-        $this->assertSame(['glass+wood', 'lens+salt'], (new StateStore($this->path))->getDeadCombines(7));
+        $this->assertSame(['glass+wood', 'lens+salt'], new StateStore($this->path)->getDeadCombines(7));
         $this->assertSame([], $store->getDeadCombines(999), 'scoped per agent');
     }
 
@@ -533,7 +533,7 @@ class StateStoreTest extends NHAUnitTestCase
         $this->assertSame('build', $store->bumpForcedObjective(7, 110));
 
         // Fresh reader, still inside the TTL.
-        $this->assertSame('build', (new StateStore($this->path))->getForcedObjective(7, 120));
+        $this->assertSame('build', new StateStore($this->path)->getForcedObjective(7, 120));
         // Aged out after 45 ticks.
         $this->assertNull($store->getForcedObjective(7, 200));
         // Wraps back round.

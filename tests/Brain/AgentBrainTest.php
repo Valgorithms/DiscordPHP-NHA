@@ -95,7 +95,7 @@ class AgentBrainTest extends NHAUnitTestCase
             'messages' => [['sender_name' => 'Barbarian', 'text' => 'blood and steel']],
         ]);
 
-        $summary = (new AgentBrain(new OllamaClient('http://x', 'm', fn() => resolve(''))))->summarize($obs);
+        $summary = new AgentBrain(new OllamaClient('http://x', 'm', fn() => resolve('')))->summarize($obs);
 
         $this->assertStringContainsString('agent #142287', $summary);
         $this->assertStringContainsString('(30, 118)', $summary);
@@ -126,7 +126,7 @@ class AgentBrainTest extends NHAUnitTestCase
         ]));
         $obs = new AgentObservation(142287, (array) $raw);
 
-        $summary = (new AgentBrain(new OllamaClient('http://x', 'm', fn() => resolve(''))))->summarize($obs);
+        $summary = new AgentBrain(new OllamaClient('http://x', 'm', fn() => resolve('')))->summarize($obs);
 
         $this->assertStringContainsString('(30, 118)', $summary);
         $this->assertStringContainsString('expansion (earth)', $summary);
@@ -160,7 +160,7 @@ class AgentBrainTest extends NHAUnitTestCase
             'outcome' => ['status' => 'applied', 'result' => 'chopped 1 wood'],
         ];
 
-        $summary = (new AgentBrain(new OllamaClient('http://x', 'm', fn() => resolve(''))))->summarize($obs, $last);
+        $summary = new AgentBrain(new OllamaClient('http://x', 'm', fn() => resolve('')))->summarize($obs, $last);
 
         $this->assertStringNotContainsString('I have 9 wood', $summary, 'the previous reason string is not replayed');
         $this->assertStringContainsString('Last turn: you chose chop {"n":15}', $summary);

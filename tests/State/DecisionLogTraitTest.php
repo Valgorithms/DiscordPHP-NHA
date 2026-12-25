@@ -38,7 +38,7 @@ class DecisionLogTraitTest extends NHAUnitTestCase
         $store->recordVeto(7, 'finalize', [], 'not finalizing — no cockpit (no control)', 120);
         $store->recordVeto(7, 'combine', ['ingredients' => ['ore' => 1, 'ice' => 1]], 'spent again', 130);
 
-        $vetoes = (new StateStore($this->path))->recentVetoes(7, 140);
+        $vetoes = new StateStore($this->path)->recentVetoes(7, 140);
 
         self::assertSame(['combine', 'finalize'], array_column($vetoes, 'verb'), 'newest first, one row each');
         self::assertSame([2, 2], array_column($vetoes, 'count'));
@@ -85,7 +85,7 @@ class DecisionLogTraitTest extends NHAUnitTestCase
         $store->recordDecision(7, ['verb' => 'combine', 'args' => [], 'reason' => 'r', 'tick' => 5,
             'source' => 'override', 'proposed' => ['verb' => 'finalize', 'args' => []]]);
 
-        $last = (new StateStore($this->path))->getLastDecision(7);
+        $last = new StateStore($this->path)->getLastDecision(7);
         self::assertSame('override', $last['source']);
         self::assertSame(['verb' => 'finalize', 'args' => []], $last['proposed']);
 

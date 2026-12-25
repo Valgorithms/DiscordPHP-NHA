@@ -241,11 +241,15 @@ class Http extends DiscordHttp implements HttpInterface
     }
 
     /**
-     * Replaces the value of any `token` / `nha_token` JSON field with `***` so a
-     * response body can be logged or surfaced without leaking a live credential.
+     * Replaces the value of any token / auth JSON field or header value with `***`
+     * so a response body can be logged or surfaced without leaking a live credential.
      */
     private static function redactTokens(string $body): string
     {
-        return preg_replace('/("(?:nha_)?token"\s*:\s*)"[^"]*"/i', '$1"***"', $body) ?? $body;
+        $body = preg_replace('/("(?:nha_|x-agent-)?token"\s*:\s*)"[^"]*"/i', '$1"***"', $body) ?? $body;
+        $body = preg_replace('/("authorization"\s*:\s*)"[^"]*"/i', '$1"***"', $body) ?? $body;
+        $body = preg_replace('/\b(Bot|Bearer)\s+[A-Za-z0-9._\-]{12,}/i', '$1 ***', $body) ?? $body;
+
+        return $body;
     }
 }

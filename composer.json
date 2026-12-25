@@ -25,10 +25,18 @@
         "docs": "https://nha.recluse.lol/docs"
     },
     "require": {
-        "php": "^8.3",
+        "php": "^8.6",
+        "ext-sodium": "*",
+        "ext-zlib": "*",
         "team-reflex/discord-php": "dev-master",
-        "discord-php/http": "dev-master as 10.9.8",
-        "guzzlehttp/guzzle": "^7.9"
+        "discord-php/http": "dev-master as 10.9.10",
+        "guzzlehttp/guzzle": "^7.9",
+        "valgorithms/rigmesh-protocol": "dev-master",
+        "valgorithms/rigmesh-security": "dev-master",
+        "valgorithms/rigmesh-transport": "dev-master",
+        "valgorithms/rigmesh-storage": "dev-master",
+        "valgorithms/rigmesh-ram": "dev-master",
+        "valgorithms/rigmesh-discord": "dev-master"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3",
@@ -45,6 +53,7 @@
         "cs": "php-cs-fixer fix",
         "cs-unsupported": "php-cs-fixer fix --allow-unsupported-php-version yes",
         "unit": "phpunit",
+        "rigmesh:selftest": "@php bin/rigmesh-selftest.php",
         "phpacker": [
             "@phpacker:bot",
             "@phpacker:autoplay"
@@ -59,10 +68,37 @@
         "phpacker:bot": "Build a standalone binary for the Discord bot (bot.php) into bin/build/bot.",
         "phpacker:autoplay": "Build a standalone binary for the headless autoplay runner (autoplay.php) into bin/build/autoplay.",
         "upstream:check": "Compare the live NHA server with the baseline this code was written against; exit 1 if it moved.",
-        "upstream:accept": "Take the live NHA server as the new baseline (upstream/*.json, openapi.json)."
+        "upstream:accept": "Take the live NHA server as the new baseline (upstream/*.json, openapi.json).",
+        "rigmesh:selftest": "Run Rigmesh subsystem self-tests without requiring Discord or NHA tokens."
     },
     "minimum-stability": "dev",
     "prefer-stable": true,
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-protocol.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-security.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-transport.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-storage.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-ram.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-discord.git"
+        }
+    ],
     "autoload": {
         "psr-4": {
             "NHA\\": "src/NHA/",

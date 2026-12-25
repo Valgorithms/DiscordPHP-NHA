@@ -90,7 +90,6 @@ final class AutoPlayer
         'rocket_engine' => 1,
         'advanced_motor' => 1,
         'engine' => 2,
-        'steel' => 3,
     ];
 
     /**

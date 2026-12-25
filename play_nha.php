@@ -93,7 +93,7 @@ try {
     $agentId = $agentId === false || $agentId === '' ? null : (int) $agentId;
 
     if ($agentId === null) {
-        $legacyAgentId = (new StateStore(__DIR__ . '/var/play_nha_state.json'))->getDefaultAgent();
+        $legacyAgentId = new StateStore(__DIR__ . '/var/play_nha_state.json')->getDefaultAgent();
         if ($legacyAgentId !== null) {
             $agentId = $legacyAgentId;
             persistEnvironment(['NHA_AGENT_ID' => (string) $agentId]);

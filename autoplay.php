@@ -47,10 +47,14 @@ use Monolog\Formatter\LineFormatter;
 use Monolog\Handler\StreamHandler;
 use Monolog\Level;
 use Monolog\Logger;
+use NHA\Bot\Env;
 use NHA\Brain\AgentBrain;
 use NHA\Brain\AutoPlayer;
 use NHA\Brain\OllamaClient;
 use NHA\Brain\Planner;
+use NHA\Mesh\MeshConfig;
+use NHA\Mesh\MeshRuntime;
+use NHA\Mesh\RigmeshBridge;
 use Psr\Log\NullLogger;
 use React\EventLoop\Loop;
 
@@ -94,18 +98,9 @@ $autoload
     : exit("Composer autoloader not found. Run `composer install`, or keep the binary inside the project directory.\n");
 
 // --- .env (only fills vars not already in the environment) -------------------
-$envPath = $baseDir . '/.env';
-if (is_file($envPath)) {
-    foreach (file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $l) {
-        $l = trim($l);
-        if ($l === '' || $l[0] === '#' || ! str_contains($l, '=')) {
-            continue;
-        }
-        [$k, $v] = array_map('trim', explode('=', $l, 2));
-        if (getenv($k) === false) {
-            putenv("$k=$v");
-        }
-    }
+$envPath = Env::locate($baseDir);
+if ($envPath !== null) {
+    Env::load($envPath);
 }
 
 $url = getenv('OLLAMA_URL')
@@ -124,32 +119,52 @@ $dryRun = in_array(getenv('NHA_AUTOPLAY_DRY'), ['1', 'true'], true);
 $loop = Loop::get();
 
 $logger = new Logger('autoplay', [
-    (new StreamHandler('php://stdout', Level::Debug))
+    new StreamHandler('php://stdout', Level::Debug)
         ->setFormatter(new LineFormatter(null, 'H:i:s', true, true, true)),
 ]);
 
-$state = new StateStore($baseDir . '/var/state.json');
+$statePath = $baseDir . '/var/state.json';
+$state = new StateStore($statePath);
 $agentId = isset($argv[1]) ? (int) $argv[1] : (int) ($state->getDefaultAgent() ?? 0);
 if ($agentId <= 0) {
     exit("No agent id. Pass one (php autoplay.php <id>) or set a default agent in var/state.json.\n");
 }
 // var/state.json is the bot's source of truth (written by /nha register|login);
-// prefer it, and treat NHA_TOKEN only as an override for when it has none.
-$token = (string) ($state->getDefaultAgentToken() ?? (getenv('NHA_TOKEN') ?: ''));
-$tokenSource = $state->getDefaultAgentToken() !== null ? 'state.json' : (getenv('NHA_TOKEN') ? 'NHA_TOKEN' : 'none');
+// prefer it when non-empty, and treat NHA_TOKEN as fallback when it has none.
+$storedToken = $state->getDefaultAgentToken();
+$envToken = getenv('NHA_TOKEN') ?: '';
+$token = ($storedToken !== null && $storedToken !== '') ? $storedToken : $envToken;
+$tokenSource = ($storedToken !== null && $storedToken !== '') ? 'state.json' : ($envToken !== '' ? 'NHA_TOKEN' : 'none');
+$secrets = array_values(array_filter([$token, $envToken, (string) (getenv('TOKEN') ?: '')], static fn(string $s): bool => $s !== ''));
+$scrub = static fn(string $msg): string => RigmeshBridge::scrubSecrets($msg, $secrets);
+
 if ($token === '' && ! $dryRun) {
     $logger->warning('No agent token (var/state.json / NHA_TOKEN) — intent submission will fail. Use NHA_AUTOPLAY_DRY=1 to test.');
 }
+
+// Fail-soft Rigmesh integration for headless autoplay: signed audit trail,
+// loopback IPC availability, and chunked state backup support. RAM cache stays
+// disabled by default here since autoplay does not use DiscordPHP caching.
+$meshConfig = MeshConfig::fromEnv($_ENV + getenv(), MeshConfig::DEFAULT_AUTOPLAY_PEER_ID, defaultRamCache: false);
+$meshRuntime = MeshRuntime::create(
+    config: $meshConfig,
+    baseDir: $baseDir,
+    ownerId: Env::string('OWNER_ID'),
+    statePath: $statePath,
+    logger: $logger,
+    loop: $loop,
+);
+$auditTrail = $meshRuntime->auditTrail();
 
 // NHA extends the Discord client and its constructor unconditionally opens a
 // Discord gateway connection, which 4004s with the empty token used here. That
 // is harmless for autoplay (which only needs the NHA REST client), but noisy:
 // give the Discord half a silent logger and swallow its auth-failure rejection.
-set_rejection_handler(static function (\Throwable $e) use ($logger): void {
+set_rejection_handler(static function (\Throwable $e) use ($logger, $scrub): void {
     if ($e instanceof \Discord\Http\Exceptions\InvalidTokenException) {
         return;
     }
-    $logger->warning('unhandled rejection: ' . $e->getMessage());
+    $logger->warning('unhandled rejection: ' . $scrub($e->getMessage()));
 });
 
 $nha = new NHA([
@@ -166,21 +181,43 @@ $brain = new AgentBrain($ollama);
 $player = new AutoPlayer($nha, $brain, $state, getenv('NHA_PLANNER') === '0' ? null : new Planner($ollama));
 
 $logger->info(sprintf(
-    'autoplay agent #%d  model=%s  every=%.0fs  think=%s  token=%s%s  ->  %s',
+    'autoplay agent #%d  model=%s  every=%.0fs  think=%s  token=%s%s  rigmesh_ipc=%s  ->  %s',
     $agentId,
     $model,
     $interval,
     var_export($think, true),
     $tokenSource . ($token !== '' ? ' …' . substr($token, -4) : ''),
     $dryRun ? '  [DRY RUN]' : '',
+    $meshRuntime->bridge()->probeAvailable() ? 'available' : 'offline',
     $url,
 ));
+
+$auditTrail->record('autoplay', 'autoplay.start', 'observe', 'ok', [
+    'agent_id' => $agentId,
+    'model' => $model,
+    'interval_s' => (int) $interval,
+    'dry_run' => $dryRun,
+    'ipc_available' => $meshRuntime->bridge()->probeAvailable(),
+    'ram_cache' => $meshRuntime->cacheFactory() !== null,
+], actorPrefix: 'nha');
 
 $busy = false;
 $stopping = false;
 $leaseHolder = 'autoplay.php:' . getmypid();
+$lastAuditError = ['msg' => '', 'at' => 0];
+$auditError = static function (string $op, string $safeMsg) use (&$lastAuditError, $auditTrail, $agentId): void {
+    $now = time();
+    if ($safeMsg === $lastAuditError['msg'] && $now - $lastAuditError['at'] < 300) {
+        return;
+    }
+    $lastAuditError = ['msg' => $safeMsg, 'at' => $now];
+    $auditTrail->record('autoplay', $op, 'observe', 'error', [
+        'agent_id' => $agentId,
+        'error' => mb_substr($safeMsg, 0, 200),
+    ], actorPrefix: 'nha');
+};
 
-$turn = function () use (&$busy, &$stopping, $player, $brain, $nha, $agentId, $token, $dryRun, $logger, $loop, $interval, $leaseHolder): void {
+$turn = function () use (&$busy, &$stopping, $player, $brain, $nha, $agentId, $token, $dryRun, $logger, $loop, $interval, $leaseHolder, $scrub, $auditError): void {
     if ($busy || $stopping) {
         return;
     }
@@ -207,11 +244,17 @@ $turn = function () use (&$busy, &$stopping, $player, $brain, $nha, $agentId, $t
             // The turn's record rides along as the log line's JSON context —
             // `{"tick":…,"source":"override","proposed":{…},"latency_ms":…}` —
             // so who decided each turn can be counted instead of guessed.
-            static fn(string $line) => $logger->info($line, $player->lastTurn($agentId)),
-            static fn(\Throwable $e) => $logger->warning("turn failed: {$e->getMessage()}"),
+            static fn(string $line) => $logger->info($scrub($line), $player->lastTurn($agentId)),
+            static function (\Throwable $e) use ($logger, $scrub, $auditError): void {
+                $safe = $scrub($e->getMessage());
+                $logger->warning("turn failed: {$safe}");
+                $auditError('autoplay.turn_failed', $safe);
+            },
         )->finally($done);
     } catch (\Throwable $e) {
-        $logger->warning("turn threw: {$e->getMessage()}");
+        $safe = $scrub($e->getMessage());
+        $logger->warning("turn threw: {$safe}");
+        $auditError('autoplay.turn_threw', $safe);
         $done();
     }
 };
@@ -271,17 +314,27 @@ if (function_exists('sapi_windows_set_ctrl_handler')) {
     });
 }
 
+$cleanedUp = false;
+$shutdown = static function () use (&$cleanedUp, $state, $leaseHolder, $auditTrail, $meshRuntime, $agentId): void {
+    if ($cleanedUp) {
+        return;
+    }
+    $cleanedUp = true;
+    $state->releaseAutoplayLease($leaseHolder);
+    $auditTrail->record('autoplay', 'autoplay.shutdown', 'observe', 'ok', ['agent_id' => $agentId], actorPrefix: 'nha');
+    $meshRuntime->shutdown();
+};
+
 // Last line of defence for any exit that still runs PHP's shutdown sequence —
 // an uncaught throwable, a fatal, an `exit()` from anywhere. Cheap, idempotent
 // (the release is a no-op unless this process still holds the lease), and it
 // costs nothing on the normal path.
-register_shutdown_function(static function () use ($state, $leaseHolder): void {
-    $state->releaseAutoplayLease($leaseHolder);
-});
+register_shutdown_function($shutdown);
 
 $loop->futureTick($turn);                 // first turn now, not after one interval
 $loop->addPeriodicTimer($interval, $turn);
 
 $loop->run();
 
+$shutdown();
 $logger->info('autoplay stopped.');

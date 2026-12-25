@@ -53,7 +53,7 @@ class CommandsTest extends NHAUnitTestCase
         });
 
         $nha = getMockNha();
-        (new \ReflectionProperty(NHA::class, 'nha_http'))->setValue($nha, $http);
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
         $nha->setAgentToken('tok'); // bot.php does this at startup from the stored token
 
         $this->state = new StateStore($this->statePath);
@@ -432,5 +432,29 @@ class CommandsTest extends NHAUnitTestCase
         $name = $this->registeredName($this->commands([], ['agent_id' => 5004, 'token' => 't']), str_repeat('x', 60), null);
 
         $this->assertSame(24, mb_strlen($name));
+    }
+
+    /**
+     * @covers \NHA\Commands
+     */
+    public function testObserveForwardsAgentContextToken(): void
+    {
+        $seenHeaders = null;
+        $http = $this->getMockBuilder(Http::class)->disableOriginalConstructor()
+            ->onlyMethods(['get'])->getMock();
+        $http->method('get')->willReturnCallback(function ($e, $q = null, array $headers = []) use (&$seenHeaders) {
+            $seenHeaders = $headers;
+
+            return resolve(['id' => 77, 'hp' => 10, 'max_hp' => 10, 'x' => 1, 'y' => 2]);
+        });
+
+        $nha = getMockNha();
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
+        $nha->setAgentToken('ambient-bot-token');
+
+        $commands = new Commands($nha, new StateStore($this->statePath));
+        $commands->observe(\NHA\AgentContext::user(77, 'personal-user-token'));
+
+        $this->assertSame(['X-Agent-Token' => 'personal-user-token'], $seenHeaders);
     }
 }
