@@ -3916,4 +3916,188 @@ class AutoPlayerTest extends NHAUnitTestCase
         $player->step(142285, 'tok');
         self::assertSame(['observe/142285'], $gets, 'quiet turn performs only GET /observe/{id}');
     }
+
+    /**
+     * @covers \NHA\Brain\AutoPlayer::step
+     */
+    public function testStepFallsBackToLadderWhenOllamaRejectsOrTimesOut(): void
+    {
+        $failingBrain = new AgentBrain(new OllamaClient(
+            'http://192.168.0.188:11434/v1',
+            'gemma4-agent-32k',
+            static fn() => \React\Promise\reject(new \RuntimeException('cURL error 28: Operation timed out after 30000 ms')),
+        ));
+        $nha = $this->nhaWith([
+            'tick' => 100, 'downed_until' => 0, 'position' => [20, 20],
+            'in_space' => false, 'altitude' => 0,
+            'inventory' => ['credits' => 1000],
+        ]);
+        $state = new StateStore($this->statePath);
+        $player = new AutoPlayer($nha, $failingBrain, $state);
+
+        $line = null;
+        $player->step(142285, 'tok')->then(static function ($l) use (&$line): void {
+            $line = $l;
+        });
+
+        self::assertCount(1, $this->posts, 'an Ollama timeout must still submit a valid deterministic ladder turn');
+        self::assertSame('buy', $this->posts[0][1]['verb']);
+        self::assertSame('stimpack', $this->posts[0][1]['args']['resource']);
+        self::assertSame('ladder', $player->lastTurn(142285)['source']);
+        self::assertNotNull($line);
+    }
+
+    /**
+     * @covers \NHA\Brain\AutoPlayer::step
+     * @covers \NHA\Brain\GameData::isNeededProductionCombine
+     */
+    public function testNeededChipProductionCombineIsAllowedEvenWhenWorldAlreadyInventedIt(): void
+    {
+        // Historical #1 override (4,992 turns): `silicon+wire` was blocked as "spent research" even when chip was 0.
+        $base = [
+            'tick' => 120, 'downed_until' => 0, 'position' => [10, 10],
+            'in_space' => false, 'altitude' => 0,
+            'dynamic' => [['sig' => 'silicon,wire']],
+        ];
+
+        // chip = 0 → allowed through as a needed production combine.
+        $nhaNeed = $this->nhaWith($base + [
+            'inventory' => ['credits' => 500, 'silicon' => 5, 'wire' => 5, 'stimpack' => 1, 'kinetic_gun' => 1, 'slug' => 5],
+        ]);
+        new AutoPlayer($nhaNeed, $this->brainReturning('{"verb":"combine","args":{"ingredients":{"silicon":1,"wire":1}}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('combine', $this->posts[0][1]['verb']);
+        self::assertSame(['silicon' => 1, 'wire' => 1], $this->posts[0][1]['args']['ingredients']);
+
+        // chip = 10 (above cap 8) → vetoed as spent research, falls to productive work.
+        $this->posts = [];
+        @unlink($this->statePath);
+        $nhaCapped = $this->nhaWith($base + [
+            'inventory' => ['credits' => 5000, 'chip' => 10, 'silicon' => 5, 'wire' => 5, 'stimpack' => 1, 'kinetic_gun' => 1, 'slug' => 5],
+        ]);
+        new AutoPlayer($nhaCapped, $this->brainReturning('{"verb":"combine","args":{"ingredients":{"silicon":1,"wire":1}}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertNotSame('combine', $this->posts[0][1]['verb']);
+    }
+
+    /**
+     * @covers \NHA\Brain\AutoPlayer::step
+     */
+    public function testPreSubmissionGatesPreventOffElevatorRideBadHarvestAndNonDepotBuy(): void
+    {
+        $kit = ['credits' => 1000, 'stimpack' => 1, 'kinetic_gun' => 1, 'slug' => 5];
+
+        // 1. Off-elevator `ride` (with a flight-ready fuelled ship) walks to the nearest elevator instead of rejecting.
+        $nhaRide = $this->nhaWith([
+            'tick' => 200, 'downed_until' => 0, 'position' => [10, 10],
+            'in_space' => false, 'altitude' => 0,
+            'inventory' => $kit + ['cryo_fuel' => 300],
+            'vehicles' => [['name' => 'flyer', 'flies' => true, 'orbital_engine' => true]],
+            'elevators' => [['x' => 14, 'y' => 10, 'height' => 300]],
+        ]);
+        new AutoPlayer($nhaRide, $this->brainReturning('{"verb":"ride","args":{}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('move', $this->posts[0][1]['verb']);
+        self::assertSame(['x' => 14, 'y' => 10], $this->posts[0][1]['args']);
+
+        // 2. Wrong harvest verb (`mine` on `wood` within 8 cells) normalises to `chop`.
+        $this->posts = [];
+        @unlink($this->statePath);
+        $nhaWood = $this->nhaWith([
+            'tick' => 201, 'downed_until' => 0, 'position' => [10, 10],
+            'in_space' => false, 'altitude' => 0, 'inventory' => $kit,
+            'nearby_deposits' => [['resource' => 'wood', 'x' => 12, 'y' => 10, 'dist' => 2, 'amount' => 18]],
+        ]);
+        new AutoPlayer($nhaWood, $this->brainReturning('{"verb":"mine","args":{"resource":"wood","n":5}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('chop', $this->posts[0][1]['verb']);
+
+        // 3. Out-of-range deposit (`dist = 18 > 8`) walks `move` toward the deposit instead of rejecting.
+        $this->posts = [];
+        @unlink($this->statePath);
+        $nhaFar = $this->nhaWith([
+            'tick' => 202, 'downed_until' => 0, 'position' => [10, 10],
+            'in_space' => false, 'altitude' => 0, 'inventory' => $kit,
+            'nearby_deposits' => [['resource' => 'copper', 'x' => 28, 'y' => 10, 'dist' => 18, 'amount' => 25]],
+        ]);
+        new AutoPlayer($nhaFar, $this->brainReturning('{"verb":"mine","args":{"resource":"copper","n":10}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('move', $this->posts[0][1]['verb']);
+        self::assertSame(['x' => 28, 'y' => 10], $this->posts[0][1]['args']);
+
+        // 4. Non-depot `buy {resource: "rubber"}` converts into its precursor (`buy` `sulfur`/`oil`) instead of rejecting.
+        $this->posts = [];
+        @unlink($this->statePath);
+        $nhaRubber = $this->nhaWith([
+            'tick' => 203, 'downed_until' => 0, 'position' => [10, 10],
+            'in_space' => false, 'altitude' => 0, 'inventory' => $kit,
+        ]);
+        new AutoPlayer($nhaRubber, $this->brainReturning('{"verb":"buy","args":{"resource":"rubber","n":1}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('buy', $this->posts[0][1]['verb']);
+        self::assertContains($this->posts[0][1]['args']['resource'], ['sulfur', 'oil']);
+    }
+
+    /**
+     * @covers \NHA\Brain\AutoPlayer::step
+     * @covers \NHA\Brain\Ark::turn
+     */
+    public function testApocalypseEvacuationBoardsAndPacksExact80WeightBootstrapCrate(): void
+    {
+        $arkOpen = [
+            'phase' => 'evacuation',
+            'boarding' => true,
+            'max_weight' => 80,
+            'max_kinds' => 3,
+            'per_kind' => 10,
+        ];
+
+        // Turn 1: fresh starter agent (40 metal, 100 credits) boards AND seals 10 metal in 1 turn (even when observe.ark omits weights!).
+        $nha1 = $this->nhaWith([
+            'tick' => 300, 'downed_until' => 0, 'position' => [100, 100],
+            'inventory' => ['metal' => 40, 'credits' => 100],
+            'ark' => $arkOpen + ['mine' => ['aboard' => false, 'cargo' => [], 'weight' => 0]],
+        ]);
+        new AutoPlayer($nha1, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('ark_board', $this->posts[0][1]['verb']);
+        self::assertSame(['priority' => ['metal']], $this->posts[0][1]['args']);
+
+        // Turn 2: 10 metal packed (50/80 wt), 100 credits → buys 5 aluminum (40 cr) toward 80/80 crate.
+        $this->posts = [];
+        $nha2 = $this->nhaWith([
+            'tick' => 305, 'downed_until' => 0, 'position' => [100, 100],
+            'inventory' => ['metal' => 30, 'credits' => 100],
+            'ark' => $arkOpen + ['mine' => ['aboard' => true, 'cargo' => ['metal' => 10], 'weight' => 50]],
+        ]);
+        new AutoPlayer($nha2, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('buy', $this->posts[0][1]['verb']);
+        self::assertSame(['resource' => 'aluminum', 'n' => 5], $this->posts[0][1]['args']);
+
+        // Turn 3: 5 aluminum + 5 carbon held → seals both together (`ark_pack`) to hit 80/80 weight.
+        $this->posts = [];
+        $nha3 = $this->nhaWith([
+            'tick' => 310, 'downed_until' => 0, 'position' => [100, 100],
+            'inventory' => ['metal' => 30, 'aluminum' => 5, 'carbon' => 5, 'credits' => 40],
+            'ark' => $arkOpen + ['mine' => ['aboard' => true, 'cargo' => ['metal' => 10], 'weight' => 50]],
+        ]);
+        new AutoPlayer($nha3, $this->brainReturning('{"verb":"chop","args":{"n":1}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('ark_pack', $this->posts[0][1]['verb']);
+        self::assertSame(['priority' => ['aluminum', 'carbon']], $this->posts[0][1]['args']);
+
+        // Turn 4: 80/80 crate complete → Ark::turn yields to normal gameplay.
+        $this->posts = [];
+        $nha4 = $this->nhaWith([
+            'tick' => 315, 'downed_until' => 0, 'position' => [100, 100],
+            'in_space' => false, 'altitude' => 0,
+            'inventory' => ['metal' => 30, 'credits' => 1000],
+            'ark' => $arkOpen + ['mine' => ['aboard' => true, 'cargo' => ['metal' => 10, 'aluminum' => 5, 'carbon' => 5], 'weight' => 80]],
+        ]);
+        new AutoPlayer($nha4, $this->brainReturning('{"verb":"buy","args":{"resource":"stimpack","n":1}}'), new StateStore($this->statePath))
+            ->step(142285, 'tok');
+        self::assertSame('buy', $this->posts[0][1]['verb']);
+        self::assertSame('stimpack', $this->posts[0][1]['args']['resource']);
+    }
 }

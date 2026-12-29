@@ -78,6 +78,48 @@ class StateStore
     }
 
     /**
+     * Opens `$path`, recovering from a verified `$path.bak` shadow copy when
+     * the primary file was damaged (e.g. NUL-filled by an abrupt OS power loss).
+     *
+     * Any damaged primary file is quarantined to `$path.corrupt.<timestamp>`
+     * before the backup is restored so forensic data is never destroyed.
+     *
+     * @param callable(string, string): void|null $onRecover Optional callback receiving `($corruptArchivePath, $backupPath)`.
+     */
+    public static function openWithBackupRecovery(string $path, ?callable $onRecover = null): static
+    {
+        try {
+            return new static($path);
+        } catch (\UnexpectedValueException $e) {
+            $backup = $path . '.bak';
+            if (! is_file($backup) || ($bakJson = @file_get_contents($backup)) === false) {
+                throw $e;
+            }
+            try {
+                $decoded = json_decode($bakJson, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                throw $e;
+            }
+            if (! is_array($decoded)) {
+                throw $e;
+            }
+
+            $quarantine = $path . '.corrupt.' . gmdate('YmdHis');
+            if (is_file($path) && ! @rename($path, $quarantine) && ! @copy($path, $quarantine)) {
+                throw $e;
+            }
+            if (! @copy($backup, $path)) {
+                throw $e;
+            }
+            if ($onRecover !== null) {
+                $onRecover($quarantine, $backup);
+            }
+
+            return new static($path);
+        }
+    }
+
+    /**
      * Coalesces every state mutation performed inside `$fn` into at most one
      * atomic disk write when the outermost batch completes. Supports nesting.
      *
@@ -125,10 +167,9 @@ class StateStore
     }
 
     /**
-     * Atomically persists the current state: writes a sibling temp file then
-     * renames it over the target, so a crash (or SIGTERM) mid-write can never
-     * leave a truncated file. Encoding and filesystem errors are surfaced to
-     * the caller; a failed save must not be mistaken for a durable identity.
+     * Atomically persists the current state: writes and fsyncs a sibling temp
+     * file, renames it over the target, and updates a `.bak` shadow copy so an
+     * abrupt OS power loss cannot leave an unrecoverable NUL-filled state file.
      */
     protected function flush(): void
     {
@@ -138,13 +179,9 @@ class StateStore
             throw new \RuntimeException('Unable to create NHA state directory.');
         }
 
-        // Write to a sibling temp file then rename, so a crash (or a SIGTERM
-        // mid-write) can never leave a truncated / half-written state file.
         $tmp = $this->path . '.' . getmypid() . '.tmp';
         try {
-            if (@file_put_contents($tmp, $json) !== strlen($json)) {
-                throw new \RuntimeException('Unable to write complete NHA state.');
-            }
+            self::writeSyncedFile($tmp, $json);
             if (! @rename($tmp, $this->path)) {
                 throw new \RuntimeException('Unable to replace NHA state file.');
             }
@@ -152,6 +189,42 @@ class StateStore
             if (is_file($tmp)) {
                 @unlink($tmp);
             }
+        }
+
+        // Best-effort shadow backup for power-loss recovery via openWithBackupRecovery().
+        $bakTmp = $this->path . '.' . getmypid() . '.bak.tmp';
+        try {
+            self::writeSyncedFile($bakTmp, $json);
+            @rename($bakTmp, $this->path . '.bak');
+        } catch (\Throwable) {
+            // Primary save already succeeded; never fail the caller on shadow backup maintenance.
+        } finally {
+            if (is_file($bakTmp)) {
+                @unlink($bakTmp);
+            }
+        }
+    }
+
+    /**
+     * Writes `$contents` and flushes OS file buffers (`fflush` + `fsync`) before
+     * closing so an NTFS rename never points at unflushed zeroed pages.
+     */
+    private static function writeSyncedFile(string $target, string $contents): void
+    {
+        $fh = @fopen($target, 'wb');
+        if ($fh === false) {
+            throw new \RuntimeException('Unable to write complete NHA state.');
+        }
+        try {
+            $written = @fwrite($fh, $contents);
+            if ($written !== strlen($contents) || ! @fflush($fh)) {
+                throw new \RuntimeException('Unable to write complete NHA state.');
+            }
+            if (function_exists('fsync')) {
+                @fsync($fh);
+            }
+        } finally {
+            @fclose($fh);
         }
     }
 

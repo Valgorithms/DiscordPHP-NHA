@@ -130,7 +130,7 @@ final class RigmeshBridge
         $requestHeader = $header;
         unset($requestHeader['token']);
 
-        $timeout = max(MeshConfig::MIN_TIMEOUT_SECONDS, min(MeshConfig::MAX_TIMEOUT_SECONDS, $this->timeoutSeconds));
+        $timeout = clamp($this->timeoutSeconds, MeshConfig::MIN_TIMEOUT_SECONDS, MeshConfig::MAX_TIMEOUT_SECONDS);
         $client = new RigmeshIpcClient($endpoint, $this->loop, timeoutSeconds: $timeout);
         $token = $endpoint->token;
 
@@ -267,7 +267,7 @@ final class RigmeshBridge
     /** @return PromiseInterface<array<string, mixed>> */
     public function jobStatus(?string $jobId = null, ?string $state = null, int $limit = 20): PromiseInterface
     {
-        $header = ['limit' => max(1, min(100, $limit))];
+        $header = ['limit' => clamp($limit, 1, 100)];
         if ($jobId !== null && $jobId !== '') {
             $header['job_id'] = $jobId;
         }
@@ -283,7 +283,7 @@ final class RigmeshBridge
     {
         return $this->request('job.logs', [
             'job_id' => $jobId,
-            'limit' => max(1, min(200, $limit)),
+            'limit' => clamp($limit, 1, 200),
             'offset' => max(0, $offset),
         ]);
     }

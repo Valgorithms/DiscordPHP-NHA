@@ -148,7 +148,7 @@ final class GameData
      */
     public static function leg(int $mass, int $cap, int $held, int $need, int $transit, int $ve = 500, int $eff = self::ION_EFF): array
     {
-        $loaded = max(0, min($held, $cap));
+        $loaded = $cap > 0 ? clamp($held, 0, $cap) : 0;
         $wet = max(1, $mass) + $loaded * self::FUEL_MASS;
         $dv = intdiv($loaded * $ve * $eff, $wet);
         $cost = intdiv($need * $wet, $ve * $eff);
@@ -420,6 +420,64 @@ final class GameData
         'acid' => ['sulfur' => 1, 'water' => 1],
         'acid_skin' => ['acid' => 1, 'rubber' => 1],
     ];
+
+    /**
+     * Known industrial / flight-gear combine signatures (`sorted_sig => [output_item, stock_cap]`)
+     * that manufacture useful items rather than speculative Guild research.
+     *
+     * Below `stock_cap` (or `$fuelGoal` for `cryo_fuel`), crafting one of these
+     * is productive manufacturing and is exempt from the "already invented /
+     * already tried" research block; at or above `stock_cap` it is redundant.
+     *
+     * @var array<string, array{0: string, 1: int}>
+     *
+     * @since 3.29.0
+     */
+    public const PRODUCTION_RECIPES = [
+        'aluminium+carbon' => ['composite', 12],
+        'aluminum+carbon' => ['composite', 12],
+        'copper' => ['wire', 10],
+        'silicon+wire' => ['chip', 8],
+        'copper+silicon' => ['chip', 8],
+        'metal+silicon' => ['chip', 8],
+        'carbon+iron' => ['steel', 8],
+        'carbon+oil' => ['plastic', 6],
+        'plastic+sulfur' => ['rubber', 6],
+        'plastic+sulphur' => ['rubber', 6],
+        'sulfur+water' => ['acid', 6],
+        'sulphur+water' => ['acid', 6],
+        'acid+rubber' => ['acid_skin', 3],
+        'composite+superalloy' => ['heat_shield', 3],
+        'metal+salt+silicon' => ['battery', 6],
+        'acid_skin+chip+superalloy' => ['warp_container', 8],
+        'battery+copper+mars_ice' => ['thermal_core', 3],
+        'aluminum+battery+mars_ice' => ['thermal_core', 3],
+        'battery+mars_ice+titanium' => ['thermal_core', 3],
+        'coal+ice' => ['cryo_fuel', 120],
+        'ice+oil' => ['cryo_fuel', 120],
+    ];
+
+    /**
+     * Whether `$signature` is a known production recipe whose output item is
+     * still below its working stock cap.
+     *
+     * @param array<string,mixed> $inventory
+     *
+     * @since 3.29.0
+     */
+    public static function isNeededProductionCombine(string $signature, array $inventory, int $fuelGoal = 0): bool
+    {
+        $recipe = self::PRODUCTION_RECIPES[$signature] ?? null;
+        if ($recipe === null) {
+            return false;
+        }
+        [$output, $cap] = $recipe;
+        if ($output === 'cryo_fuel' && $fuelGoal > $cap) {
+            $cap = $fuelGoal;
+        }
+
+        return (int) ($inventory[$output] ?? 0) < $cap;
+    }
 
     /**
      * The live bill of materials for a partly-built ship — `resource => units

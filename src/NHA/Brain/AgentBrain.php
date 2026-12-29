@@ -44,8 +44,11 @@ final class AgentBrain
      */
     public const VERBS = Playbook::VERBS;
 
+    /** Maximum completion tokens for a single-action JSON decision. */
+    public const MAX_DECISION_TOKENS = 220;
+
     /** How long the last {@see decide()} waited on the model, in ms; null before the first reply. */
-    private ?int $lastLatencyMs = null;
+    public private(set) ?int $lastLatencyMs = null;
 
     /**
      * @param OllamaClient $ollama The LLM client prompted for each decision.
@@ -82,8 +85,9 @@ final class AgentBrain
         ];
 
         $asked = hrtime(true);
+        $maxTokens = $this->ollama->thinkingDisabled() ? self::MAX_DECISION_TOKENS : null;
 
-        return $this->ollama->chat($messages)->then(function (string $content) use ($asked): ?array {
+        return $this->ollama->chat($messages, 'json', 0.2, $maxTokens)->then(function (string $content) use ($asked): ?array {
             $this->lastLatencyMs = intdiv(hrtime(true) - $asked, 1_000_000);
 
             return self::parseDecision($content);
@@ -116,7 +120,9 @@ final class AgentBrain
             return null;
         }
 
-        $verb = is_string($data['verb'] ?? null) ? strtolower(trim($data['verb'])) : '';
+        $verb = is_string($data['verb'] ?? null)
+            ? ($data['verb'] |> trim(...) |> strtolower(...))
+            : '';
         if ($verb === '' || $verb === 'wait' || $verb === 'noop' || ! isset(self::VERBS[$verb])) {
             return null;
         }

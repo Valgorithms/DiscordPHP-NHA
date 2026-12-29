@@ -46,14 +46,14 @@ if (is_file($envPath)) {
     }
 }
 
-$url = getenv('OLLAMA_URL') ?: exit("Set OLLAMA_URL in .env (e.g. http://gemma-host:11434 or http://gemma-host:11434/v1)\n");
-$model = getenv('OLLAMA_MODEL') ?: 'gemma3:27b';
-$numCtx = (int) (getenv('OLLAMA_NUM_CTX') ?: 32768);
-$timeout = (float) (getenv('OLLAMA_TIMEOUT') ?: 120);
-$think = match (getenv('OLLAMA_THINK')) {
+$url = getenv('OLLAMA_URL') ?: exit("Set OLLAMA_URL in .env (e.g. http://192.168.0.188:11434 or http://192.168.0.188:11434/v1)\n");
+$model = getenv('OLLAMA_MODEL') ?: 'civ13-help-qwen3-8b';
+$numCtx = (int) (getenv('OLLAMA_NUM_CTX') ?: 16384);
+$timeout = (float) (getenv('OLLAMA_TIMEOUT') ?: 30);
+$think = match (strtolower((string) getenv('OLLAMA_THINK'))) {
     '1', 'true' => true,
-    '0', 'false' => false,
-    default => null,
+    'auto' => null,
+    default => false,
 };
 
 echo "→ {$url}  model={$model}  num_ctx={$numCtx}  timeout={$timeout}s  think=" . var_export($think, true) . "\n\n";
@@ -88,8 +88,14 @@ if ($agentId <= 0) {
     }
 });
 
-$nha = new NHA(['nha_token' => getenv('NHA_TOKEN') ?: '', 'token' => '', 'logger' => new NullLogger(), 'loop' => $loop]);
-$nha->emit('init', [$nha]);
+$nha = new NHA([
+    'nha_token' => getenv('NHA_TOKEN') ?: '',
+    'connect_discord' => false,
+    'disableVoiceClient' => true,
+    'token' => '',
+    'logger' => new NullLogger(),
+    'loop' => $loop,
+]);
 $brain = new AgentBrain($ollama);
 
 $t0 = microtime(true);

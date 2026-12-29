@@ -198,4 +198,28 @@ class AgentBrainTest extends NHAUnitTestCase
         $this->assertNull($decision);
     }
 
+    /**
+     * @covers \NHA\Brain\AgentBrain::parseDecision
+     * @covers \NHA\Brain\Playbook
+     */
+    public function testParseDecisionAcceptsInvestArkAndDiplomacyVerbs(): void
+    {
+        $cases = [
+            ['verb' => 'invest', 'args' => ['body' => 'triton', 'module' => 'pad', 'credits' => 500]],
+            ['verb' => 'ark_board', 'args' => ['priority' => ['metal', 'aluminum', 'carbon']]],
+            ['verb' => 'ark_pack', 'args' => ['priority' => ['metal']]],
+            ['verb' => 'unlock', 'args' => ['code' => ['a', 'b', 'c', 'd', 'e', 'f']]],
+            ['verb' => 'cancel', 'args' => ['order_id' => 12]],
+            ['verb' => 'accept', 'args' => ['trade_id' => 7]],
+            ['verb' => 'accept_ally', 'args' => ['to' => 42]],
+            ['verb' => 'make_peace', 'args' => ['to' => 42]],
+        ];
+
+        foreach ($cases as $case) {
+            $parsed = AgentBrain::parseDecision((string) json_encode($case + ['reason' => 'ok']));
+            $this->assertNotNull($parsed, "Playbook::VERBS must allow {$case['verb']}");
+            $this->assertSame($case['verb'], $parsed['verb']);
+            $this->assertSame($case['args'], $parsed['args']);
+        }
+    }
 }

@@ -3,5 +3,5 @@
     "dest": "bin/build/bot",
     "ini": "phpacker.ini",
     "platform": "all",
-    "php": "8.4"
+    "php": "8.6"
 }

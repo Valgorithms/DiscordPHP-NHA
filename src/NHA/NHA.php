@@ -176,6 +176,9 @@ class NHA extends MessageCommandClient
         $this->agentToken = (string) ($options['nha_token'] ?? '');
         $nhaBaseUrl = (string) ($options['nha_base_url'] ?? '');
         $nhaHttpOptions = array_replace(self::DEFAULT_NHA_HTTP_OPTIONS, (array) ($options['nha_http_options'] ?? []));
+        if (! array_key_exists('verify', $nhaHttpOptions) && ($caBundle = self::resolveCaBundle()) !== null) {
+            $nhaHttpOptions['verify'] = $caBundle;
+        }
         $this->connectDiscord = (bool) ($options['connect_discord'] ?? true);
         unset($options['nha_token'], $options['nha_base_url'], $options['nha_http_options'], $options['connect_discord']);
 
@@ -247,6 +250,32 @@ class NHA extends MessageCommandClient
                 return $deferred->promise();
             }
         });
+    }
+
+    /**
+     * Resolves an explicit CA bundle path on Windows PHP zip installs where
+     * `curl.cainfo` was left empty in `php.ini`, preserving full TLS verification.
+     */
+    private static function resolveCaBundle(): ?string
+    {
+        if (PHP_OS_FAMILY !== 'Windows' || (string) ini_get('curl.cainfo') !== '') {
+            return null;
+        }
+
+        $locs = function_exists('openssl_get_cert_locations') ? openssl_get_cert_locations() : [];
+        $candidates = array_values(array_filter([
+            getenv('SSL_CERT_FILE') ?: null,
+            getenv('CURL_CA_BUNDLE') ?: null,
+            $locs['ini_cafile'] ?? null,
+            $locs['default_cert_file'] ?? null,
+            \dirname(PHP_BINARY) . '\\extras\\ssl\\cacert.pem',
+            'C:\\php86\\extras\\ssl\\cacert.pem',
+            'C:\\php\\extras\\ssl\\cacert.pem',
+            'C:\\Program Files\\Git\\usr\\ssl\\certs\\ca-bundle.crt',
+            'C:\\Program Files\\Git\\mingw64\\etc\\ssl\\certs\\ca-bundle.crt',
+        ], static fn(mixed $p): bool => is_string($p) && $p !== ''));
+
+        return array_find($candidates, static fn(string $p): bool => is_file($p) && is_readable($p));
     }
 
     /**

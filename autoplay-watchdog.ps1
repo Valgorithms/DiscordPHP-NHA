@@ -62,7 +62,11 @@ $ErrorActionPreference = 'Stop'
 $TaskName = 'NHA autoplay watchdog'
 $Root = $PSScriptRoot
 $Script = Join-Path $Root 'autoplay.php'
-$Php = if (Test-Path -LiteralPath 'C:\php\php.exe') {
+$Php = if ($env:NHA_PHP_BIN -and (Test-Path -LiteralPath $env:NHA_PHP_BIN)) {
+    $env:NHA_PHP_BIN
+} elseif (Test-Path -LiteralPath 'C:\php86\php.exe') {
+    'C:\php86\php.exe'
+} elseif (Test-Path -LiteralPath 'C:\php\php.exe') {
     'C:\php\php.exe'
 } else {
     $cmd = Get-Command php.exe -ErrorAction SilentlyContinue

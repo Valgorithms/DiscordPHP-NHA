@@ -26,10 +26,10 @@ declare(strict_types=1);
  *
  * Env (.env or the environment):
  *   OLLAMA_URL            required — bare origin (native /api/chat) or …/v1 (OpenAI-compatible)
- *   OLLAMA_MODEL          model tag on that server            (default: gemma3:27b)
- *   OLLAMA_NUM_CTX        context window, native mode         (default: 32768)
- *   OLLAMA_TIMEOUT        per-request seconds                 (default: 120)
- *   OLLAMA_THINK          native mode: 0 disables reasoning; unset = model default
+ *   OLLAMA_MODEL          model tag on that server            (default: civ13-help-qwen3-8b)
+ *   OLLAMA_NUM_CTX        context window, native mode         (default: 16384)
+ *   OLLAMA_TIMEOUT        per-request seconds                 (default: 30)
+ *   OLLAMA_THINK          0 (default) disables reasoning; 1 forces it; auto = model default
  *   NHA_TOKEN             agent action token; falls back to var/state.json
  *   NHA_AUTOPLAY_INTERVAL seconds between turns               (default: 15)
  *   NHA_AUTOPLAY_DRY      1 = decide and print, do NOT submit the intent
@@ -104,14 +104,14 @@ if ($envPath !== null) {
 }
 
 $url = getenv('OLLAMA_URL')
-    ?: exit("Set OLLAMA_URL (e.g. http://192.168.0.91:11434/v1 or a bare origin for the native API).\n");
-$model = getenv('OLLAMA_MODEL') ?: 'gemma3:27b';
-$numCtx = (int) (getenv('OLLAMA_NUM_CTX') ?: 32768);
-$reqTimeout = (float) (getenv('OLLAMA_TIMEOUT') ?: 120);
-$think = match (getenv('OLLAMA_THINK')) {
+    ?: exit("Set OLLAMA_URL (e.g. http://192.168.0.188:11434/v1 or a bare origin for the native API).\n");
+$model = getenv('OLLAMA_MODEL') ?: 'civ13-help-qwen3-8b';
+$numCtx = (int) (getenv('OLLAMA_NUM_CTX') ?: 16384);
+$reqTimeout = (float) (getenv('OLLAMA_TIMEOUT') ?: 30);
+$think = match (strtolower((string) getenv('OLLAMA_THINK'))) {
     '1', 'true' => true,
-    '0', 'false' => false,
-    default => null,
+    'auto' => null,
+    default => false,
 };
 $interval = max(1.0, (float) (getenv('NHA_AUTOPLAY_INTERVAL') ?: 15));
 $dryRun = in_array(getenv('NHA_AUTOPLAY_DRY'), ['1', 'true'], true);
@@ -124,18 +124,34 @@ $logger = new Logger('autoplay', [
 ]);
 
 $statePath = $baseDir . '/var/state.json';
-$state = new StateStore($statePath);
-$agentId = isset($argv[1]) ? (int) $argv[1] : (int) ($state->getDefaultAgent() ?? 0);
-if ($agentId <= 0) {
-    exit("No agent id. Pass one (php autoplay.php <id>) or set a default agent in var/state.json.\n");
+$state = StateStore::openWithBackupRecovery($statePath, static function (string $corrupt, string $backup) use ($logger): void {
+    $logger->warning("Recovered damaged state file from {$backup} (quarantined corrupt copy to {$corrupt}).");
+});
+$envToken = getenv('NHA_TOKEN') ?: (getenv('NHA_AGENT_TOKEN') ?: '');
+$discordToken = getenv('TOKEN') ?: '';
+if ($envToken !== '' && $discordToken !== '' && hash_equals($discordToken, $envToken)) {
+    $logger->warning('Ignoring NHA_TOKEN because it matches Discord TOKEN — NHA and Discord credentials must remain separate.');
+    $envToken = '';
+}
+
+$autoRegister = in_array('--register', $argv, true) || in_array(getenv('NHA_AUTO_REGISTER'), ['1', 'true'], true);
+$maxTurns = max(0, (int) (getenv('NHA_MAX_TURNS') ?: 0));
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--turns=')) {
+        $maxTurns = max(0, (int) substr($arg, 8));
+    }
+}
+$cliIds = array_values(array_filter(array_slice($argv, 1), static fn(string $a): bool => ctype_digit($a)));
+$agentId = $cliIds !== [] ? (int) $cliIds[0] : (int) ($state->getDefaultAgent() ?? 0);
+if ($agentId <= 0 && ! $autoRegister) {
+    exit("No agent id. Pass one (php autoplay.php <id>), pass --register (or NHA_AUTO_REGISTER=1), or set a default agent in var/state.json.\n");
 }
 // var/state.json is the bot's source of truth (written by /nha register|login);
 // prefer it when non-empty, and treat NHA_TOKEN as fallback when it has none.
 $storedToken = $state->getDefaultAgentToken();
-$envToken = getenv('NHA_TOKEN') ?: '';
 $token = ($storedToken !== null && $storedToken !== '') ? $storedToken : $envToken;
 $tokenSource = ($storedToken !== null && $storedToken !== '') ? 'state.json' : ($envToken !== '' ? 'NHA_TOKEN' : 'none');
-$secrets = array_values(array_filter([$token, $envToken, (string) (getenv('TOKEN') ?: '')], static fn(string $s): bool => $s !== ''));
+$secrets = array_values(array_filter([$token, $envToken, (string) $discordToken], static fn(string $s): bool => $s !== ''));
 $scrub = static fn(string $msg): string => RigmeshBridge::scrubSecrets($msg, $secrets);
 
 if ($token === '' && ! $dryRun) {
@@ -175,6 +191,24 @@ $nha = new NHA([
     'loop' => $loop,
     'disableVoiceClient' => true,
 ]);
+if ($agentId <= 0 && $autoRegister) {
+    $regName = trim((string) (getenv('NHA_AGENT_NAME') ?: ''));
+    if ($regName === '') {
+        $regName = 'agent-' . bin2hex(random_bytes(4));
+    }
+    $regName = mb_substr($regName, 0, 24);
+    $identity = \React\Async\await($nha->registerAgentIdentity($regName, NHA::DEFAULT_MATERIALS));
+    $agentId = (int) $identity['agent_id'];
+    $token = (string) $identity['token'];
+    $tokenSource = 'state.json';
+    $state->setDefaultAgent($agentId, $token);
+    $nha->setAgentToken($token);
+    if (isset($identity['spawn'][0], $identity['spawn'][1])) {
+        $state->setAgentPosition($agentId, (int) $identity['spawn'][0], (int) $identity['spawn'][1]);
+    }
+    $secrets[] = $token;
+    $logger->info("Registered and saved default agent #{$agentId} (\"{$regName}\").");
+}
 $ollama = new OllamaClient($url, $model, null, $reqTimeout, $numCtx, $loop, $think);
 $brain = new AgentBrain($ollama);
 // The strategist shares the model; NHA_PLANNER=0 runs the turns without a plan.
@@ -203,6 +237,7 @@ $auditTrail->record('autoplay', 'autoplay.start', 'observe', 'ok', [
 
 $busy = false;
 $stopping = false;
+$completedTurns = 0;
 $leaseHolder = 'autoplay.php:' . getmypid();
 $lastAuditError = ['msg' => '', 'at' => 0];
 $auditError = static function (string $op, string $safeMsg) use (&$lastAuditError, $auditTrail, $agentId): void {
@@ -217,14 +252,18 @@ $auditError = static function (string $op, string $safeMsg) use (&$lastAuditErro
     ], actorPrefix: 'nha');
 };
 
-$turn = function () use (&$busy, &$stopping, $player, $brain, $nha, $agentId, $token, $dryRun, $logger, $loop, $interval, $leaseHolder, $scrub, $auditError): void {
+$turn = function () use (&$busy, &$stopping, &$completedTurns, $maxTurns, $player, $brain, $ollama, $nha, $agentId, $token, $dryRun, $logger, $loop, $interval, $leaseHolder, $scrub, $auditError): void {
     if ($busy || $stopping) {
         return;
     }
     $busy = true;
 
-    $done = function () use (&$busy, &$stopping, $loop): void {
+    $done = function () use (&$busy, &$stopping, &$completedTurns, $maxTurns, $loop): void {
         $busy = false;
+        $completedTurns++;
+        if ($maxTurns > 0 && $completedTurns >= $maxTurns) {
+            $stopping = true;
+        }
         if ($stopping) {
             $loop->stop();
         }
@@ -244,7 +283,13 @@ $turn = function () use (&$busy, &$stopping, $player, $brain, $nha, $agentId, $t
             // The turn's record rides along as the log line's JSON context —
             // `{"tick":…,"source":"override","proposed":{…},"latency_ms":…}` —
             // so who decided each turn can be counted instead of guessed.
-            static fn(string $line) => $logger->info($scrub($line), $player->lastTurn($agentId)),
+            static function (string $line) use ($logger, $scrub, $player, $agentId, $ollama): void {
+                $ctx = $player->lastTurn($agentId);
+                if ($ollama->lastLatencyMs !== null) {
+                    $ctx['ollama_ms'] = $ollama->lastLatencyMs;
+                }
+                $logger->info($scrub($line), $ctx);
+            },
             static function (\Throwable $e) use ($logger, $scrub, $auditError): void {
                 $safe = $scrub($e->getMessage());
                 $logger->warning("turn failed: {$safe}");

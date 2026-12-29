@@ -25,8 +25,8 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.4'
-          extensions: iconv, mbstring
+          php-version: '8.6'
+          extensions: iconv, mbstring, zlib, sodium
           tools: phive
 
       - name: Install phpDocumentor

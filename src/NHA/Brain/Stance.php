@@ -128,31 +128,22 @@ enum Stance: string
     public static function understocked(array $raw, array $boardWants = []): bool
     {
         $inv = (array) ($raw['inventory'] ?? []);
-        foreach (self::RESTOCK_LINES as $res) {
-            if ((int) ($inv[$res] ?? 0) < self::RESTOCK_ENTER) {
-                return true;
-            }
-        }
-        foreach ($boardWants as $res => $short) {
-            if ((int) $short > 0 && (int) ($inv[(string) $res] ?? 0) < self::RESTOCK_ENTER) {
-                return true;
-            }
+        if (array_any(self::RESTOCK_LINES, static fn(string $res): bool => (int) ($inv[$res] ?? 0) < self::RESTOCK_ENTER)) {
+            return true;
         }
 
-        return false;
+        return array_any(
+            $boardWants,
+            static fn(mixed $short, int|string $res): bool => (int) $short > 0 && (int) ($inv[(string) $res] ?? 0) < self::RESTOCK_ENTER,
+        );
     }
 
     /** Whether EVERY {@see RESTOCK_LINES} line is back to {@see RESTOCK_EXIT}. */
     public static function restocked(array $raw): bool
     {
         $inv = (array) ($raw['inventory'] ?? []);
-        foreach (self::RESTOCK_LINES as $res) {
-            if ((int) ($inv[$res] ?? 0) < self::RESTOCK_EXIT) {
-                return false;
-            }
-        }
 
-        return true;
+        return array_all(self::RESTOCK_LINES, static fn(string $res): bool => (int) ($inv[$res] ?? 0) >= self::RESTOCK_EXIT);
     }
 
     /**

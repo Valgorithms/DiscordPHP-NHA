@@ -209,7 +209,7 @@ final readonly class MeshConfig
             return $default;
         }
 
-        return max($min, min($max, $n));
+        return $min <= $max ? clamp($n, $min, $max) : max($min, min($max, $n));
     }
 
     private static function clampFloat(mixed $value, float $min, float $max, float $default): float
@@ -226,7 +226,7 @@ final readonly class MeshConfig
             return $default;
         }
 
-        return max($min, min($max, $f));
+        return $min <= $max ? clamp($f, $min, $max) : max($min, min($max, $f));
     }
 
     /**

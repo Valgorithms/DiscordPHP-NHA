@@ -1590,4 +1590,72 @@ class LadderTest extends NHAUnitTestCase
         self::assertNotNull($step);
         self::assertSame('chop', $step['verb'], 'a protected pile is not a glut, and being broke does not make it one');
     }
+
+    /**
+     * @covers \NHA\Brain\Ladder::defensiveAction
+     */
+    public function testDefensiveActionRespectsWeaponSpecificRange(): void
+    {
+        // kinetic_gun has range 6: an attacker at dist 8 cannot be hit, so break contact instead of wasting a rejected shot.
+        $kinetic = Ladder::defensiveAction([
+            'tick' => 100, 'position' => [10, 10], 'hp' => 80, 'hp_max' => 100,
+            'inventory' => ['kinetic_gun' => 1, 'slug' => 6],
+            'last_robbed_by' => 7,
+            'nearby_agents' => [['id' => 7, 'x' => 18, 'y' => 10, 'dist' => 8]],
+        ]);
+        self::assertNotNull($kinetic);
+        self::assertSame('move', $kinetic['verb'], 'kinetic_gun range is 6; dist 8 must break contact instead of firing out-of-range');
+
+        // energy_weapon has range 9: the exact same attacker at dist 8 IS in range.
+        $energy = Ladder::defensiveAction([
+            'tick' => 100, 'position' => [10, 10], 'hp' => 80, 'hp_max' => 100,
+            'inventory' => ['energy_weapon' => 1, 'energy_cell' => 6],
+            'last_robbed_by' => 7,
+            'nearby_agents' => [['id' => 7, 'x' => 18, 'y' => 10, 'dist' => 8]],
+        ]);
+        self::assertNotNull($energy);
+        self::assertSame('attack', $energy['verb']);
+        self::assertSame('energy_weapon', $energy['args']['weapon']);
+    }
+
+    /**
+     * @covers \NHA\Brain\Ladder::suggestion
+     */
+    public function testOpportunisticCollectAttuneAndFulfillRungs(): void
+    {
+        // 1. Adjacent loot pile → collect immediately.
+        $loot = Ladder::suggestion(self::ground(['credits' => 500]) + [
+            'position' => [10, 10],
+            'loot' => [['id' => 91, 'x' => 11, 'y' => 10, 'dist' => 1]],
+        ], [], [], false);
+        self::assertSame('collect', $loot['verb']);
+        self::assertSame(['loot' => 91], $loot['args']);
+
+        // 2. Adjacent artifact while unbuffed → attune; once buffed → move on.
+        $unbuffed = Ladder::suggestion(self::ground(['credits' => 500]) + [
+            'position' => [10, 10],
+            'artifacts' => [['kind' => 'monolith', 'x' => 10, 'y' => 11, 'dist' => 1]],
+        ], [], [], false);
+        self::assertSame('attune', $unbuffed['verb']);
+
+        $alreadyBuffed = Ladder::suggestion(self::ground(['credits' => 500]) + [
+            'position' => [10, 10],
+            'buff' => ['kind' => 'monolith', 'until' => 9999],
+            'artifacts' => [['kind' => 'monolith', 'x' => 10, 'y' => 11, 'dist' => 1]],
+        ], [], [], false);
+        self::assertNotSame('attune', $alreadyBuffed['verb'] ?? null);
+
+        // 3. Open peer contract we already cover → fulfill immediately.
+        $contract = Ladder::suggestion(self::ground(['credits' => 500, 'copper' => 45]) + [
+            'agent_id' => 142285,
+            'contracts' => [[
+                'id' => 77,
+                'poster' => 999,
+                'want' => ['copper' => 10],
+                'reward' => ['credits' => 250],
+            ]],
+        ], [], [], false);
+        self::assertSame('fulfill', $contract['verb']);
+        self::assertSame(['contract_id' => 77], $contract['args']);
+    }
 }

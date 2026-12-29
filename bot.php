@@ -116,9 +116,16 @@ if (($meshCacheConfig = $meshRuntime->cacheConfig()) !== null) {
 $nha = new NHA($nhaOptions);
 
 // Relay a fatal error / unhandled rejection to the error channel, if configured.
-$state = new StateStore($baseDir . '/var/state.json');
+$state = StateStore::openWithBackupRecovery(
+    $baseDir . '/var/state.json',
+    static function (string $corrupt, string $backup) use ($logger): void {
+        $logger->warning("Recovered damaged state file from {$backup} (quarantined corrupt copy to {$corrupt}).");
+    },
+);
 if ($token = $state->getDefaultAgentToken()) {
     $nha->setAgentToken($token);
+} elseif (($envNhaToken = (string) (getenv('NHA_TOKEN') ?: '')) !== '' && ($discordToken === '' || ! hash_equals($discordToken, $envNhaToken))) {
+    $nha->setAgentToken($envNhaToken);
 }
 
 $reportFatalError = function (\Throwable $e) use ($nha, $errorChannelId, $logger, $discordToken, $state): void {
@@ -146,16 +153,16 @@ set_exception_handler($reportFatalError);
 // OpenAI-compatible one.
 $autoPlayer = null;
 if ($ollamaUrl = Env::string('OLLAMA_URL')) {
-    $ollamaModel = Env::string('OLLAMA_MODEL') ?? 'gemma3:27b';
+    $ollamaModel = Env::string('OLLAMA_MODEL') ?? 'civ13-help-qwen3-8b';
     $ollama = new Brain\OllamaClient(
         $ollamaUrl,
         $ollamaModel,
         null,
-        Env::float('OLLAMA_TIMEOUT', 120),
-        Env::int('OLLAMA_NUM_CTX', 32768),
+        Env::float('OLLAMA_TIMEOUT', 30),
+        Env::int('OLLAMA_NUM_CTX', 16384),
         $nha->getLoop(),
-        match (getenv('OLLAMA_THINK')) {
-            '1', 'true' => true, '0', 'false' => false, default => null
+        match (strtolower((string) getenv('OLLAMA_THINK'))) {
+            '1', 'true' => true, 'auto' => null, default => false
         },
     );
     // The strategist shares the model; NHA_PLANNER=0 runs the turns without a plan.

@@ -86,8 +86,8 @@ trait HelperTrait
      */
     public static function bar(float $current, float $max, int $length = 10): string
     {
-        $max = max($max, 1);
-        $filled = (int) round($length * max(0, min(1, $current / $max)));
+        $max = max($max, 1.0);
+        $filled = (int) round($length * clamp($current / $max, 0.0, 1.0));
 
         return str_repeat('█', $filled) . str_repeat('░', $length - $filled) . " ({$current}/{$max})";
     }
