@@ -169,4 +169,28 @@ class OllamaClientTest extends NHAUnitTestCase
 
         $this->assertSame('connection refused', $err->getMessage());
     }
+
+    /**
+     * @covers \NHA\Brain\OllamaClient
+     */
+    public function testChatForwardsMaxTokensAndTracksLatencyAcrossBothApis(): void
+    {
+        $native = $this->client(json_encode(['message' => ['role' => 'assistant', 'content' => '{}'], 'done' => true]));
+        $native->chat([['role' => 'user', 'content' => 'hi']], temperature: 0.2, maxTokens: 220);
+        $nativeSent = json_decode((string) $this->lastRequest['body'], true);
+        $this->assertSame(220, $nativeSent['options']['num_predict']);
+        $this->assertEqualsWithDelta(0.2, $nativeSent['options']['temperature'], 0.0001);
+        $this->assertIsInt($native->lastLatencyMs);
+        $this->assertGreaterThanOrEqual(0, $native->lastLatencyMs);
+
+        $openai = $this->client(
+            json_encode(['choices' => [['message' => ['role' => 'assistant', 'content' => '{}']]]]),
+            baseUrl: 'http://192.168.0.188:11434/v1',
+        );
+        $openai->chat([['role' => 'user', 'content' => 'hi']], temperature: 0.2, maxTokens: 220);
+        $openaiSent = json_decode((string) $this->lastRequest['body'], true);
+        $this->assertSame(220, $openaiSent['max_tokens']);
+        $this->assertEqualsWithDelta(0.2, $openaiSent['temperature'], 0.0001);
+        $this->assertIsInt($openai->lastLatencyMs);
+    }
 }

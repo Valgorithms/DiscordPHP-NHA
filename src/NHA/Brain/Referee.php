@@ -184,13 +184,10 @@ final class Referee
         if ($lore === [] || $ingredients === []) {
             return true;    // nothing learned yet — the referee is the teacher
         }
-        foreach ($ingredients as $ing) {
-            if (in_array((string) $ing, (array) ($lore['tagless'] ?? []), true)) {
-                return false;
-            }
-            if (in_array((string) $ing, (array) ($lore['exhausted'] ?? []), true)) {
-                return false;
-            }
+        $tagless = (array) ($lore['tagless'] ?? []);
+        $exhausted = (array) ($lore['exhausted'] ?? []);
+        if (array_any($ingredients, static fn($ing): bool => in_array((string) $ing, $tagless, true) || in_array((string) $ing, $exhausted, true))) {
+            return false;
         }
 
         return ! isset(((array) ($lore['rejected'] ?? []))[self::signature(implode(',', $ingredients))]);
@@ -274,7 +271,7 @@ final class Referee
     /** `"Healing Salve"` / `"healing salve"` → `healing_salve`. */
     private static function slug(string $name): string
     {
-        $s = strtolower(trim($name));
+        $s = $name |> trim(...) |> strtolower(...);
         $s = (string) preg_replace('/[^a-z0-9]+/', '_', $s);
 
         return trim($s, '_');

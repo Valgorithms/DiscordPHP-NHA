@@ -45,10 +45,13 @@ final class OllamaClient
     /** Whether the base URL points at an OpenAI-compatible `/v1` endpoint. */
     private readonly bool $openai;
 
+    /** Wall-clock round-trip latency (ms) of the most recent completed {@see chat()} call. */
+    public private(set) ?int $lastLatencyMs = null;
+
     /**
      * @param string             $baseUrl   `http://host:11434` for Ollama-native, or `http://host:11434/v1`
      *                                      for the OpenAI-compatible endpoint (as in OpenCode's config).
-     * @param string             $model     Model tag, e.g. `gemma3:27b` or a custom `ollama create` name.
+     * @param string             $model     Model tag, e.g. `civ13-help-qwen3-8b` or a custom `ollama create` name.
      * @param callable|null      $transport `fn(string $method, string $url, array $headers, string $body): PromiseInterface<string>`
      *                                      resolving with the raw response body. Defaults to a {@see Browser}.
      * @param float              $timeout   Per-request timeout in seconds (LLM replies are slow).
@@ -61,13 +64,21 @@ final class OllamaClient
         private readonly string $baseUrl,
         private readonly string $model,
         ?callable $transport = null,
-        private readonly float $timeout = 120.0,
-        private readonly int $numCtx = 32768,
+        private readonly float $timeout = 30.0,
+        private readonly int $numCtx = 16384,
         ?LoopInterface $loop = null,
         private readonly ?bool $think = null,
     ) {
         $this->openai = (bool) preg_match('#/v\d+/?$#', $this->baseUrl);
         $this->transport = $transport ?? self::browserTransport($this->baseUrl, $this->timeout, $loop);
+    }
+
+    /**
+     * Whether chain-of-thought reasoning is explicitly disabled (`think === false`).
+     */
+    public function thinkingDisabled(): bool
+    {
+        return $this->think === false;
     }
 
     /**
@@ -77,20 +88,23 @@ final class OllamaClient
      * @param list<array{role: string, content: string}> $messages
      * @param string|array|null                          $format      `"json"`, a JSON schema, or null for free text.
      * @param float                                      $temperature Sampling temperature.
+     * @param int|null                                   $maxTokens   Optional output token cap (`num_predict` / `max_tokens`).
      *
      * @return PromiseInterface<string>
      */
-    public function chat(array $messages, string|array|null $format = 'json', float $temperature = 0.4): PromiseInterface
+    public function chat(array $messages, string|array|null $format = 'json', float $temperature = 0.4, ?int $maxTokens = null): PromiseInterface
     {
         [$url, $body] = $this->openai
-            ? $this->openaiRequest($messages, $format, $temperature)
-            : $this->ollamaRequest($messages, $format, $temperature);
+            ? $this->openaiRequest($messages, $format, $temperature, $maxTokens)
+            : $this->ollamaRequest($messages, $format, $temperature, $maxTokens);
 
         $payload = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $openai = $this->openai;
+        $startedAt = hrtime(true);
 
         return ($this->transport)('POST', $url, ['Content-Type' => 'application/json'], $payload)
-            ->then(static function (string $raw) use ($openai): string {
+            ->then(function (string $raw) use ($openai, $startedAt): string {
+                $this->lastLatencyMs = (int) intdiv(hrtime(true) - $startedAt, 1_000_000);
                 $decoded = json_decode($raw, true);
 
                 if (! is_array($decoded)) {
@@ -118,14 +132,18 @@ final class OllamaClient
      *
      * @return array{0: string, 1: array<string, mixed>}
      */
-    private function ollamaRequest(array $messages, string|array|null $format, float $temperature): array
+    private function ollamaRequest(array $messages, string|array|null $format, float $temperature, ?int $maxTokens = null): array
     {
+        $options = ['num_ctx' => $this->numCtx, 'temperature' => $temperature];
+        if ($maxTokens !== null && $maxTokens > 0) {
+            $options['num_predict'] = $maxTokens;
+        }
         $body = [
             'model' => $this->model,
             'messages' => $messages,
             'stream' => false,
             'format' => $format,
-            'options' => ['num_ctx' => $this->numCtx, 'temperature' => $temperature],
+            'options' => $options,
         ];
         if ($this->think !== null) {
             $body['think'] = $this->think;
@@ -139,7 +157,7 @@ final class OllamaClient
      *
      * @return array{0: string, 1: array<string, mixed>}
      */
-    private function openaiRequest(array $messages, string|array|null $format, float $temperature): array
+    private function openaiRequest(array $messages, string|array|null $format, float $temperature, ?int $maxTokens = null): array
     {
         $body = [
             'model' => $this->model,
@@ -147,6 +165,9 @@ final class OllamaClient
             'stream' => false,
             'temperature' => $temperature,
         ];
+        if ($maxTokens !== null && $maxTokens > 0) {
+            $body['max_tokens'] = $maxTokens;
+        }
         if ($this->think === false) {
             // Ollama's OpenAI-compatible endpoint honours reasoning_effort; "none"
             // is the OpenCode config's reasoningEffort for this model and skips the

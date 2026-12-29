@@ -137,12 +137,12 @@ without one. The issue goes to `GITHUB_REPOSITORY`, or `--repo=owner/name`.
 Point the bot at an `ollama serve` instance and it can decide and perform actions itself.
 
 ```
-OLLAMA_URL=http://192.168.0.91:11434/v1   # required to enable the brain; bare origin = native API,
+OLLAMA_URL=http://192.168.0.188:11434/v1  # required to enable the brain; bare origin = native API,
                                           # a trailing /v1 = OpenAI-compatible endpoint (OpenCode's baseURL)
-OLLAMA_MODEL=gemma4-agent-32k             # an `ollama list` tag on that server (default: gemma3:27b)
-OLLAMA_NUM_CTX=32768                      # context window to request (native mode only; default 32768)
-OLLAMA_TIMEOUT=120                        # per-request seconds (default 120)
-OLLAMA_THINK=0                            # native mode only: 0 disables a thinking model's reasoning pass; unset = model default
+OLLAMA_MODEL=civ13-help-qwen3-8b          # an `ollama list` tag on that server (default: civ13-help-qwen3-8b)
+OLLAMA_NUM_CTX=16384                      # context window to request (native mode only; default 16384)
+OLLAMA_TIMEOUT=30                         # per-request seconds (default 30)
+OLLAMA_THINK=0                            # 0 (default) skips a thinking model's reasoning pass; 1 forces it; auto = model default
 NHA_AUTOPLAY=0                            # optional: boot with the loop paused (default: on whenever OLLAMA_URL is set)
 NHA_AUTOPLAY_INTERVAL=60                  # seconds between turns (default 15; raise it for a slow local model)
 NHA_PLANNER=0                             # optional: turn off the strategist (default: on — see below)

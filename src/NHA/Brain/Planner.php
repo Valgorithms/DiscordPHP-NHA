@@ -84,7 +84,7 @@ final class Planner
         $raw = $observation->toArray();
         $book = array_filter((array) ($context['recipe_book'] ?? $context['recipes'] ?? []), 'is_string');
 
-        return $this->ollama->chat($messages, self::SCHEMA, 0.3)->then(function (string $content) use ($messages, $raw, $book): PromiseInterface|array|null {
+        return $this->ollama->chat($messages, self::SCHEMA, 0.3, 512)->then(function (string $content) use ($messages, $raw, $book): PromiseInterface|array|null {
             $draft = self::parsePlan($content);
             if ($draft === null) {
                 return null;
@@ -99,7 +99,7 @@ final class Planner
                 . "\nFix them and give the whole plan again. Reply with JSON only."];
             $kept = $draft + ['review' => $problems, 'revised' => false];
 
-            return $this->ollama->chat($messages, self::SCHEMA, 0.3)->then(
+            return $this->ollama->chat($messages, self::SCHEMA, 0.3, 512)->then(
                 static fn(string $again): array => ($revision = self::parsePlan($again)) !== null
                     ? $revision + ['review' => $problems, 'revised' => true]
                     : $kept,
@@ -173,7 +173,7 @@ final class Planner
             $bodies = GameData::minedOn($res);
             foreach ($steps as $step) {
                 $namesSource = self::names($step, $res)
-                    || array_filter($bodies, static fn(string $b): bool => self::names($step, $b)) !== [];
+                    || array_any($bodies, static fn(string $b): bool => self::names($step, $b));
                 if ($namesSource && preg_match('/\b(mine|mining|get|gather|collect|haul|fetch|obtain|acquire|harvest|buy|trade|hold|stock)\b/u', $step)) {
                     continue 2;
                 }
@@ -227,7 +227,7 @@ final class Planner
      */
     public static function stepMet(string $step, array $raw, array $knownItems): ?bool
     {
-        $s = mb_strtolower(trim($step));
+        $s = $step |> trim(...) |> mb_strtolower(...);
         $s = preg_replace('/^(?:then\s+|to\s+|you\s+)+/u', '', $s) ?? $s;
 
         if (preg_match('/^be at\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/u', $s, $m) === 1) {

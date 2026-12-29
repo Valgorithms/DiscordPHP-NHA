@@ -169,14 +169,15 @@ final class Ladder
         $pos = (array) ($raw['position'] ?? [0, 0]);
         $x = (int) ($pos[0] ?? 0);
         $y = (int) ($pos[1] ?? 0);
-        foreach ((array) ($raw['nearby_structures'] ?? []) as $s) {
-            $s = (array) $s;
-            if ((int) ($s['dist'] ?? 9) === 0 || ((int) ($s['x'] ?? -1) === $x && (int) ($s['y'] ?? -1) === $y)) {
-                return true;
-            }
-        }
 
-        return false;
+        return array_any(
+            (array) ($raw['nearby_structures'] ?? []),
+            static function (mixed $s) use ($x, $y): bool {
+                $s = (array) $s;
+
+                return (int) ($s['dist'] ?? 9) === 0 || ((int) ($s['x'] ?? -1) === $x && (int) ($s['y'] ?? -1) === $y);
+            },
+        );
     }
 
     /** A short step to clear ground for a `construct`, biased by tick so it does not oscillate. */
@@ -187,7 +188,7 @@ final class Ladder
         $y = (int) ($pos[1] ?? 0);
         [$dx, $dy] = [[4, 0], [0, 4], [-4, 0], [0, -4]][(int) ($raw['tick'] ?? 0) % 4];
 
-        return ['verb' => 'move', 'args' => ['x' => max(0, min(219, $x + $dx)), 'y' => max(0, min(219, $y + $dy))], 'why' => 'this cell is built on — step to clear ground before constructing'];
+        return ['verb' => 'move', 'args' => ['x' => clamp($x + $dx, 0, 219), 'y' => clamp($y + $dy, 0, 219)], 'why' => 'this cell is built on — step to clear ground before constructing'];
     }
 
     /**
@@ -220,13 +221,12 @@ final class Ladder
     /** The biggest hoard the depot will actually buy, or `null`. `$raws` is sorted desc. */
     private static function sellableBiggest(array $raws): ?string
     {
-        foreach (array_keys($raws) as $res) {
-            if (in_array((string) $res, self::DEPOT_TRADEABLE, true)) {
-                return (string) $res;
-            }
-        }
+        $found = array_find(
+            array_keys($raws),
+            static fn(int|string $res): bool => in_array((string) $res, self::DEPOT_TRADEABLE, true),
+        );
 
-        return null;
+        return $found === null ? null : (string) $found;
     }
 
     /**
@@ -349,6 +349,13 @@ final class Ladder
         //     a medicine, a weapon and some ammo come before research / wealth.
         if ($arm = self::armMove($inv, $credits)) {
             return $arm;
+        }
+
+        // 1c-2. OPPORTUNISTIC WINS. Free adjacent loot, unbuffed adjacent
+        //       artifacts, and open supply contracts we already cover above our
+        //       pending craft reserve cost 1 turn and yield immediate value.
+        if ($opp = self::opportunisticMove($raw, $inv, $plan, $gearingShip)) {
+            return $opp;
         }
 
         // 1d. STANCE steer. A few deterministic nudges toward the current stance
@@ -662,15 +669,12 @@ final class Ladder
      */
     public static function hasOrbitalShip(array $raw): bool
     {
-        foreach ((array) ($raw['vehicles'] ?? []) as $v) {
+        return array_any((array) ($raw['vehicles'] ?? []), static function (mixed $v): bool {
             $v = (array) $v;
             $engine = ! empty($v['orbital_engine']) || ! empty($v['ion_thruster']) || ($v['orbital_engine'] ?? null) === 1;
-            if ($engine && ($v['flies'] ?? true)) {
-                return true;
-            }
-        }
 
-        return false;
+            return $engine && ($v['flies'] ?? true);
+        });
     }
 
     /**
@@ -1276,14 +1280,11 @@ final class Ladder
      */
     public static function hasAnyVehicle(array $raw): bool
     {
-        foreach ((array) ($raw['vehicles'] ?? []) as $v) {
+        return array_any((array) ($raw['vehicles'] ?? []), static function (mixed $v): bool {
             $v = (array) $v;
-            if (! empty($v['drives']) || ! empty($v['flies'])) {
-                return true;
-            }
-        }
 
-        return false;
+            return ! empty($v['drives']) || ! empty($v['flies']);
+        });
     }
 
     /**
@@ -1451,7 +1452,7 @@ final class Ladder
      */
     public static function floorFor(string $res, array $plan): int
     {
-        return max(self::RESOURCE_TARGET, min(self::PLAN_FLOOR_CEIL, $plan[$res] ?? 0));
+        return clamp($plan[$res] ?? 0, self::RESOURCE_TARGET, self::PLAN_FLOOR_CEIL);
     }
 
     /**
@@ -2190,9 +2191,55 @@ final class Ladder
     /** Best self-heal medicine on hand, strongest first, or `null`. */
     private static function bestMedicine(array $inv): ?string
     {
-        foreach (['medkit', 'stimpack', 'salve', 'antidote'] as $m) {
-            if ((int) ($inv[$m] ?? 0) > 0) {
-                return $m;
+        return array_find(
+            ['medkit', 'stimpack', 'salve', 'antidote'],
+            static fn(string $m): bool => (int) ($inv[$m] ?? 0) > 0,
+        );
+    }
+
+    /**
+     * Immediate 1-turn wins: adjacent loot pile (`collect`), adjacent ancient
+     * artifact when unbuffed (`attune`), or an open contract we already hold
+     * every requested line for (`fulfill`).
+     *
+     * @param array<string,mixed> $raw
+     * @param array<string,mixed> $inv
+     * @param array<string,int>   $plan
+     *
+     * @return array{verb: string, args: array<string,mixed>, why: string}|null
+     */
+    private static function opportunisticMove(array $raw, array $inv, array $plan, bool $gearingShip): ?array
+    {
+        foreach ((array) ($raw['loot'] ?? []) as $l) {
+            $l = (array) $l;
+            if (isset($l['id']) && (int) ($l['dist'] ?? 99) <= 1) {
+                return ['verb' => 'collect', 'args' => ['loot' => (int) $l['id']], 'why' => 'adjacent loot pile #' . (int) $l['id'] . ' — collect free materials'];
+            }
+        }
+
+        if (! is_array($raw['buff'] ?? null)) {
+            foreach ((array) ($raw['artifacts'] ?? []) as $a) {
+                $a = (array) $a;
+                if ((int) ($a['dist'] ?? 99) <= 1) {
+                    return ['verb' => 'attune', 'args' => [], 'why' => 'adjacent ancient artifact — attune for a lasting boon'];
+                }
+            }
+        }
+
+        if (! $gearingShip) {
+            foreach ((array) ($raw['contracts'] ?? []) as $c) {
+                $c = (array) $c;
+                $want = (array) ($c['want'] ?? []);
+                if (! isset($c['id']) || $want === []) {
+                    continue;
+                }
+                $covered = array_all(
+                    $want,
+                    static fn(mixed $qty, int|string $res): bool => (int) ($inv[(string) $res] ?? 0) >= ((int) $qty + ($plan[(string) $res] ?? 0)),
+                );
+                if ($covered) {
+                    return ['verb' => 'fulfill', 'args' => ['contract_id' => (int) $c['id']], 'why' => 'fulfil open contract #' . (int) $c['id'] . ' from surplus stock'];
+                }
             }
         }
 
@@ -2252,20 +2299,22 @@ final class Ladder
             return ['verb' => 'heal', 'args' => ['item' => $med], 'why' => "under attack at {$hp}/{$hpMax} HP — heal with {$med}"];
         }
 
-        // Armed and the attacker is in range → return fire.
+        // Armed and the attacker is within that weapon's actual firing range → return fire.
+        // (`kinetic_gun` dmg 18 / range 6; `energy_weapon` dmg 12 / range 9.)
+        $target = $hostile ?? $nearest;
+        $targetDist = $target !== null ? (int) ($target['dist'] ?? 99) : 99;
         $weapon = null;
-        foreach (['kinetic_gun' => 'slug', 'energy_weapon' => 'energy_cell', 'bomb' => null] as $w => $ammo) {
-            if ((int) ($inv[$w] ?? 0) > 0 && ($ammo === null || (int) ($inv[$ammo] ?? 0) > 0)) {
+        foreach ([['kinetic_gun', 'slug', 6], ['energy_weapon', 'energy_cell', 9]] as [$w, $ammo, $maxRange]) {
+            if ((int) ($inv[$w] ?? 0) > 0 && (int) ($inv[$ammo] ?? 0) > 0 && $targetDist <= $maxRange) {
                 $weapon = $w;
                 break;
             }
         }
-        $target = $hostile ?? $nearest;
         // The game refused the last shot at this one: it is above or below us,
         // or a structure is in the way. Live, the agent fired six more times
         // into the same refusal; stepping away changes the geometry instead.
         $unhittable = $target !== null && in_array((int) ($target['id'] ?? 0), $cannotHit, true);
-        if ($weapon !== null && $target !== null && (int) ($target['dist'] ?? 99) <= 8 && ! $badlyHurt && ! $unhittable) {
+        if ($weapon !== null && $target !== null && ! $badlyHurt && ! $unhittable) {
             return ['verb' => 'attack', 'args' => ['weapon' => $weapon, 'target' => (int) ($target['id'] ?? 0)], 'why' => "fighting back with {$weapon} against #" . (int) ($target['id'] ?? 0)];
         }
 
@@ -2278,8 +2327,8 @@ final class Ladder
             return [
                 'verb' => 'move',
                 'args' => [
-                    'x' => max(0, min(219, $x + (int) round($dx / $mag * 8))),
-                    'y' => max(0, min(219, $y + (int) round($dy / $mag * 8))),
+                    'x' => clamp($x + (int) round($dx / $mag * 8), 0, 219),
+                    'y' => clamp($y + (int) round($dy / $mag * 8), 0, 219),
                 ],
                 'why' => $unhittable
                     ? 'cannot hit #' . (int) ($target['id'] ?? 0) . ' from here (the game refused the shot) — break contact instead'
@@ -2289,7 +2338,7 @@ final class Ladder
 
         $d = [[9, 0], [0, 9], [-9, 0], [0, -9]][$tick % 4];
 
-        return ['verb' => 'move', 'args' => ['x' => max(0, min(219, $x + $d[0])), 'y' => max(0, min(219, $y + $d[1]))], 'why' => 'just took a hit — move to safer ground'];
+        return ['verb' => 'move', 'args' => ['x' => clamp($x + $d[0], 0, 219), 'y' => clamp($y + $d[1], 0, 219)], 'why' => 'just took a hit — move to safer ground'];
     }
 
     /**
@@ -2369,20 +2418,25 @@ final class Ladder
         // here rides an elevator or departs; {@see Stance::restocked()} hands
         // on to `researcher` the moment the shelves are full.
         if ($stance === Stance::Quartermaster->value) {
-            // 1. Free material first — a deposit under our feet costs only the
-            //    turn, where the depot costs credits we do not have.
+            // 1. Free material first — any deposit within harvest range (≤8 cells,
+            //    auto-walks) costs only the turn, whereas the depot costs credits.
             foreach ((array) ($raw['nearby_deposits'] ?? []) as $d) {
                 $d = (array) $d;
                 $res = (string) ($d['resource'] ?? '');
-                if ($res === '' || (int) ($d['dist'] ?? 9) !== 0 || (int) ($d['amount'] ?? 0) < 1) {
+                if ($res === '' || (int) ($d['dist'] ?? 9) > 8 || (int) ($d['amount'] ?? 0) < 1) {
+                    continue;
+                }
+                if ((int) ($inv[$res] ?? 0) >= self::MINE_STOCK_TARGET) {
                     continue;
                 }
                 $verb = $res === 'wood' ? 'chop' : (in_array($res, ['herb', 'lichen', 'fungus', 'algae'], true) ? 'gather' : 'mine');
 
-                return ['verb' => $verb, 'args' => ['n' => min((int) $d['amount'], 15)], 'why' => "quartermaster — work the {$res} under your feet before spending a credit"];
+                return ['verb' => $verb, 'args' => ['n' => min((int) $d['amount'], 15)], 'why' => "quartermaster — harvest nearby {$res} before spending credits"];
             }
 
-            // 2. Buy the blocked lines outright, deepest shortfall first.
+            // 2. Buy the blocked lines outright with surplus credits above the
+            //    working float (so a fresh/broke agent keeps money for weapons,
+            //    medicine, and Guild filing fees).
             $short = null;
             foreach (Stance::RESTOCK_LINES as $res) {
                 $held = (int) ($inv[$res] ?? 0);
@@ -2392,7 +2446,8 @@ final class Ladder
             }
             if ($short !== null) {
                 [$res, $held] = $short;
-                if (($top = self::affordableBuy($res, Stance::RESTOCK_EXIT - $held, $credits)) !== null) {
+                $spendable = max(0, $credits - self::CREDIT_FLOOR);
+                if (($top = self::affordableBuy($res, Stance::RESTOCK_EXIT - $held, $spendable)) !== null) {
                     return ['verb' => $top['verb'], 'args' => $top['args'], 'why' => "quartermaster — restock {$top['n']} {$res} ({$held}/" . Stance::RESTOCK_EXIT . ')'];
                 }
                 // 3. Cannot afford it: turn a glut into credits. This is the

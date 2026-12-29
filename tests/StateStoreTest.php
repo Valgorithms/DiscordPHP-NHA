@@ -662,4 +662,46 @@ class StateStoreTest extends NHAUnitTestCase
         $store->recordObservation(142287, new \NHA\Parts\AgentObservation(142287, ['position' => [30, 118], 'tick' => 1099633]));
         $this->assertSame(1099633, new StateStore($this->path)->getAgentPosition(142287)['tick']);
     }
+
+    /**
+     * @covers \NHA\StateStore::openWithBackupRecovery
+     */
+    public function testFlushMaintainsBackupAndOpenWithBackupRecoveryRestoresNullZeroedFile(): void
+    {
+        $store = new StateStore($this->path);
+        $store->setDefaultAgent(142285, 'once-only-token');
+        $this->assertFileExists($this->path . '.bak');
+
+        // Simulate abrupt power-loss NUL-filled primary state file (like the 37,850-NUL var/state.json crash).
+        $nullBytes = str_repeat("\0", 512);
+        file_put_contents($this->path, $nullBytes);
+
+        $recoveredPair = null;
+        $recovered = StateStore::openWithBackupRecovery($this->path, static function (string $quarantinePath, string $backupPath) use (&$recoveredPair): void {
+            $recoveredPair = [$quarantinePath, $backupPath];
+        });
+
+        $this->assertSame(142285, $recovered->getDefaultAgent());
+        $this->assertSame('once-only-token', $recovered->getDefaultAgentToken());
+        $this->assertNotNull($recoveredPair);
+        $this->assertStringContainsString('.corrupt.', $recoveredPair[0]);
+        $this->assertSame($this->path . '.bak', $recoveredPair[1]);
+
+        $quarantined = glob($this->path . '.corrupt.*') ?: [];
+        $this->assertCount(1, $quarantined, 'corrupt primary file is preserved for forensics, never deleted');
+        $this->assertSame($nullBytes, file_get_contents($quarantined[0]));
+        $this->assertSame(142285, new StateStore($this->path)->getDefaultAgent(), 'restored primary file is valid again');
+    }
+
+    /**
+     * @covers \NHA\StateStore::openWithBackupRecovery
+     */
+    public function testOpenWithBackupRecoveryStillThrowsWhenNoValidBackupExists(): void
+    {
+        mkdir(dirname($this->path));
+        file_put_contents($this->path, str_repeat("\0", 128));
+
+        $this->expectException(\UnexpectedValueException::class);
+        StateStore::openWithBackupRecovery($this->path);
+    }
 }

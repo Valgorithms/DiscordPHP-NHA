@@ -89,11 +89,19 @@ final class PromptBuilder
 
         $ark = $observation->getArk();
         if ($ark !== null) {
+            $maxW = (int) ($ark['max_weight'] ?? 80);
+            $secs = isset($ark['seconds_left']) ? " ({$ark['seconds_left']}s left)" : '';
             if ($observation->isAboardArk()) {
-                $weight = (int) (($ark['mine']['weight'] ?? 0));
-                $lines[] = "Ark: aboard (sealed cargo weight {$weight}).";
+                if (Ark::cargoIneligible($ark)) {
+                    $lines[] = "Ark: aboard{$secs} — cabin reserved (post-launch arrival; cargo crate ineligible, evacuation COMPLETE — do NOT call ark_board or ark_pack).";
+                } else {
+                    $weight = (int) ($ark['mine']['weight'] ?? 0);
+                    $cargo = self::pairs((array) ($ark['mine']['cargo'] ?? []), 4);
+                    $crateNote = Ark::crateComplete($ark) ? 'crate FULL — do NOT call ark_board or ark_pack' : 'top up with ark_pack';
+                    $lines[] = "Ark: aboard{$secs} — sealed cargo {$weight}/{$maxW} wt" . ($cargo !== '' ? " [{$cargo}]" : '') . " ({$crateNote}).";
+                }
             } elseif (! empty($ark['boarding'])) {
-                $closes = isset($ark['closes']) ? " (closes unix {$ark['closes']})" : '';
+                $closes = isset($ark['closes']) ? " (closes unix {$ark['closes']})" : $secs;
                 $lines[] = "Ark: evacuation boarding OPEN{$closes} — NOT aboard yet; send ark_board to reserve your cabin and pack cargo.";
             }
         }
@@ -120,6 +128,18 @@ final class PromptBuilder
             $lines[] = 'Expansion: at_body=' . ($atBody ?? 'none')
                 . ($open === [] ? '' : '; transit windows: ' . implode(', ', $open))
                 . (isset($expansion['how']) ? "\n  how: " . mb_substr((string) $expansion['how'], 0, 1800) : '');
+
+            if (is_array($expansion['needs_you'] ?? null) && $expansion['needs_you'] !== []) {
+                $ny = $expansion['needs_you'];
+                $lines[] = sprintf(
+                    'Co-op needs_you: %s/%s (buyable_now: %s; give_now: %s%s).',
+                    (string) ($ny['body'] ?? '?'),
+                    (string) ($ny['module'] ?? '?'),
+                    self::pairs((array) ($ny['you_can_buy_now'] ?? []), 5) ?: 'none',
+                    self::pairs((array) ($ny['you_can_give_now'] ?? []), 5) ?: 'none',
+                    ! empty($ny['would_complete_it']) ? '; WOULD COMPLETE IT' : '',
+                );
+            }
 
             $lines = array_merge($lines, self::destinationLines(
                 $raw,
@@ -174,7 +194,14 @@ final class PromptBuilder
         $lines[] = 'Nearby deposits: ' . self::rows(
             $arr('nearby_deposits'),
             6,
-            static fn(array $d): string => sprintf('%s@(%s,%s) x%s', $d['resource'] ?? '?', $d['x'] ?? '?', $d['y'] ?? '?', $d['amount'] ?? '?'),
+            static fn(array $d): string => sprintf(
+                '%s@(%s,%s) x%s%s',
+                $d['resource'] ?? '?',
+                $d['x'] ?? '?',
+                $d['y'] ?? '?',
+                $d['amount'] ?? '?',
+                isset($d['dist']) ? ' d' . $d['dist'] : '',
+            ),
         );
 
         $lines[] = 'Nearby agents: ' . self::rows(
@@ -197,6 +224,20 @@ final class PromptBuilder
             . '. Loot piles: ' . ($count('loot') ?: '0')
             . '. Artifacts: ' . ($count('artifacts') ?: '0')
             . '. Asteroids: ' . ($count('asteroids') ?: '0') . '.';
+        if ($lootRows = $arr('loot')) {
+            $lines[] = 'Loot details: ' . self::rows(
+                $lootRows,
+                4,
+                static fn(array $l): string => sprintf('#%s@(%s,%s)%s', $l['id'] ?? '?', $l['x'] ?? '?', $l['y'] ?? '?', isset($l['dist']) ? ' d' . $l['dist'] : ''),
+            );
+        }
+        if ($artRows = $arr('artifacts')) {
+            $lines[] = 'Artifact details: ' . self::rows(
+                $artRows,
+                3,
+                static fn(array $a): string => sprintf('@(%s,%s)%s', $a['x'] ?? '?', $a['y'] ?? '?', isset($a['dist']) ? ' d' . $a['dist'] : ''),
+            );
+        }
 
         if ($elevators = $arr('elevators')) {
             $e = (array) $elevators[0];
@@ -425,17 +466,14 @@ final class PromptBuilder
             static fn($qty, $k): bool => $k !== 'credits' && is_numeric($qty) && $qty > 0,
             ARRAY_FILTER_USE_BOTH,
         ));
+        $fuelGoal = (int) ($raw['_fuel_goal'] ?? 0);
         $invSet = array_fill_keys($invNames, true);
         $makeableKnown = [];
         foreach ($knownCombines as $sig) {
-            $canMake = true;
-            foreach (explode('+', $sig) as $ing) {
-                if (! isset($invSet[$ing])) {
-                    $canMake = false;
-                    break;
-                }
+            if (GameData::isNeededProductionCombine($sig, $inventory, $fuelGoal)) {
+                continue;
             }
-            if ($canMake) {
+            if (array_all(explode('+', $sig), static fn(string $ing): bool => isset($invSet[$ing]))) {
                 $makeableKnown[] = $sig;
             }
         }

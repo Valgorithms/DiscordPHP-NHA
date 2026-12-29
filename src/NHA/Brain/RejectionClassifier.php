@@ -52,19 +52,14 @@ final class RejectionClassifier
      */
     public static function isTransient(string $result): bool
     {
-        $why = strtolower(trim($result));
+        $why = $result |> trim(...) |> strtolower(...);
         // "Δv too low" reads as try-again-later, and usually is: more fuel.
         // Not past the ceiling no ship can clear ({@see GameData::DV_CEILING}).
         if (GameData::dvOutOfReach($why)) {
             return false;
         }
-        foreach (self::TRANSIENT as $t) {
-            if (str_contains($why, $t)) {
-                return true;
-            }
-        }
 
-        return false;
+        return array_any(self::TRANSIENT, str_contains($why, ?));
     }
 
     /**
@@ -75,8 +70,8 @@ final class RejectionClassifier
      */
     public static function classify(string $verb, array $args, string $result): ?array
     {
-        $verb = strtolower(trim($verb));
-        $why = strtolower(trim($result));
+        $verb = $verb |> trim(...) |> strtolower(...);
+        $why = $result |> trim(...) |> strtolower(...);
         if ($why === '' || self::isTransient($why)) {
             return null;
         }

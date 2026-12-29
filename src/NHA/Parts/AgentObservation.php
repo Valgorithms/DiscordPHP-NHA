@@ -411,6 +411,7 @@ class AgentObservation implements JsonSerializable
      *
      * Returns the raw observation payload unchanged.
      */
+    #[\Override]
     public function jsonSerialize(): array
     {
         return $this->raw;

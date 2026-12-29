@@ -78,10 +78,10 @@ final class Objectives
                 $need = array_map('intval', (array) ($module['need'] ?? []));
                 $have = array_map('intval', (array) ($module['have'] ?? []));
                 $needSum = array_sum($need);
-                $buyable = true;
-                foreach (array_keys($remaining) as $res) {
-                    $buyable = $buyable && self::isBuyable((string) $res);
-                }
+                $buyable = array_all(
+                    array_keys($remaining),
+                    static fn(int|string $res): bool => self::isBuyable((string) $res),
+                );
                 $out[] = [
                     'body' => (string) $body,
                     'module' => (string) ($module['module'] ?? ''),
