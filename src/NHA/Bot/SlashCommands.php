@@ -44,7 +44,7 @@ final class SlashCommands
     /** Constrained value sets the server expects verbatim. */
     private const WEAPONS = ['kinetic_gun', 'energy_weapon'];
     private const MEDICINES = ['salve', 'stimpack', 'medkit', 'antidote'];
-    private const DESTINATIONS = ['deimos', 'phobos', 'mars', 'venus', 'earth'];
+    private const DESTINATIONS = ['deimos', 'phobos', 'mars', 'venus', 'enceladus', 'titan', 'triton', 'earth'];
 
     /**
      * Boards `/nha read` does not offer: the ones with a subcommand of their own
@@ -171,6 +171,7 @@ final class SlashCommands
                 $this->option(Option::STRING, 'name', 'Name for the vehicle (optional).', false, ['min' => 1, 'max' => 24]),
                 $agentId(),
             ]),
+            $this->sub('ark_board', 'Board the Apocalypse Ark and auto-pack eligible cargo.', [$agentId()]),
             $this->sub('think', 'Ask the LLM what to do next and queue it.', [$agentId()]),
             $this->sub('autoplay', 'Turn the autonomous LLM play loop on/off.', [$this->option(Option::STRING, 'state', 'on or off (omit to show status).', false, ['choices' => ['on', 'off']])]),
         ];
@@ -221,6 +222,7 @@ final class SlashCommands
             'attack' => $c->attack($a['agent_id'] ?? null, (int) ($a['target'] ?? 0), $a['weapon'] ?? null),
             'deploy' => $c->deploy($a['agent_id'] ?? null),
             'finalize' => $c->finalize($a['agent_id'] ?? null, $a['name'] ?? null),
+            'ark_board' => $c->arkBoard($a['agent_id'] ?? null),
             'think' => $c->think($a['agent_id'] ?? null),
             'autoplay' => $c->autoplay(match (strtolower($a['state'] ?? '')) {
                 'on' => true,
@@ -285,6 +287,8 @@ final class SlashCommands
             'land_body' => [[], fn(array $a) => ['land_body', []]],
             'distress' => [[], fn(array $a) => ['distress', []]],
             'depart' => [[$this->option(Option::STRING, 'dest', 'Destination body.', true, ['choices' => self::DESTINATIONS])], fn(array $a) => ['depart', ['dest' => $a['dest']]]],
+            'ark_board' => [[], fn(array $a) => ['ark_board', []]],
+            'ark_pack' => [[], fn(array $a) => ['ark_pack', []]],
 
             // Economy.
             'sell' => [[$this->option(Option::STRING, 'resource', 'Resource to sell.', true, ['min' => 1]), $countOpt('Amount (default 1).')], fn(array $a) => ['sell', ['resource' => $a['resource'], 'n' => (int) ($a['n'] ?? 1)]]],

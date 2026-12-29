@@ -370,7 +370,32 @@ class CommandsTest extends NHAUnitTestCase
         $this->assertSame($choices, array_values(array_unique($choices)));
         $this->assertContains('vault', $choices);
         $this->assertContains('treasury', $choices);
+        $this->assertContains('ark', $choices);
         $this->assertNotContains('world', $choices, '`/nha world` is its own subcommand');
+    }
+
+    /**
+     * @covers \NHA\Commands
+     */
+    public function testSceneBoardOmitsStaticLayersByDefaultForDiscordPreviews(): void
+    {
+        $commands = $this->commands(['w' => 220, 'h' => 220, 'agents' => []]);
+        $commands->board('scene');
+
+        $this->assertSame('scene?static=0', $this->calls[0][1]);
+    }
+
+    /**
+     * @covers \NHA\Commands
+     */
+    public function testArkBoardAndArkActionQueueExpectedPayloads(): void
+    {
+        $commands = $this->commands(['event' => 'apocalypse-1', 'boarding' => true]);
+        $commands->ark();
+        $this->assertSame(['get', 'ark', null], $this->calls[0]);
+
+        $commands->arkBoard(null, ['crystal', 'metal']);
+        $this->assertSame(['agent' => 999, 'verb' => 'ark_board', 'args' => ['priority' => ['crystal', 'metal']], 'token' => 'tok'], $this->calls[1][2]);
     }
 
     /** The name that {@see Commands::register()} actually sent to the API. */

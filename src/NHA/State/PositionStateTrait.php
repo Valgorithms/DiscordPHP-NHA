@@ -39,11 +39,24 @@ trait PositionStateTrait
         }
 
         $tick = $observation->get('tick');
+        $resolvedTick = is_numeric($tick) ? (int) $tick : null;
+        if ($resolvedTick !== null) {
+            $existing = $this->data['agent_positions'][(string) $agent_id] ?? null;
+            if (
+                is_array($existing)
+                && ($existing['x'] ?? null) === $position['x']
+                && ($existing['y'] ?? null) === $position['y']
+                && ($existing['tick'] ?? null) === $resolvedTick
+            ) {
+                return;
+            }
+        }
+
         $this->setAgentPosition(
             $agent_id,
             $position['x'],
             $position['y'],
-            is_numeric($tick) ? (int) $tick : null,
+            $resolvedTick,
         );
     }
 

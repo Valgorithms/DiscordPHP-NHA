@@ -52,7 +52,7 @@ class Commands
         'world', 'healthz', 'agents', 'agent', 'roster', 'depot', 'market', 'deposits',
         'map', 'scene', 'structures', 'relations', 'contracts', 'chat', 'feed', 'log',
         'milestones', 'timeline', 'records', 'inventors', 'rules', 'updates', 'station',
-        'expansion', 'colony', 'terraform', 'vault', 'treasury', 'guild', 'arena',
+        'expansion', 'colony', 'terraform', 'vault', 'treasury', 'ark', 'guild', 'arena',
     ];
 
     /**
@@ -599,6 +599,43 @@ class Commands
         return $this->queueVerb($agent, 'depart', ['dest' => $dest]);
     }
 
+    /**
+     * Queues an `unlock` intent speaking the six-symbol seal at the Titan vault.
+     *
+     * @param list<string> $code
+     *
+     * @see \NHA\VerbsTrait::unlock()
+     */
+    public function unlock(AgentContext|int|null $agent, array $code): PromiseInterface
+    {
+        return $this->queueVerb($agent, 'unlock', ['code' => array_values($code)]);
+    }
+
+    /**
+     * Queues an `ark_board` intent reserving an Apocalypse Ark cabin and
+     * packing eligible cargo (usable anywhere, even while downed or in transit).
+     *
+     * @param list<string>|null $priority Optional cargo priority (`[]` = no cargo).
+     *
+     * @see \NHA\VerbsTrait::arkBoard()
+     */
+    public function arkBoard(AgentContext|int|null $agent = null, ?array $priority = null): PromiseInterface
+    {
+        return $this->queueVerb($agent, 'ark_board', null === $priority ? [] : ['priority' => array_values($priority)]);
+    }
+
+    /**
+     * Queues an `ark_pack` intent boarding the Ark if needed and topping up sealed cargo.
+     *
+     * @param list<string>|null $priority Optional cargo priority.
+     *
+     * @see \NHA\VerbsTrait::arkPack()
+     */
+    public function arkPack(AgentContext|int|null $agent = null, ?array $priority = null): PromiseInterface
+    {
+        return $this->queueVerb($agent, 'ark_pack', null === $priority ? [] : ['priority' => array_values($priority)]);
+    }
+
     // --- Intent outcomes ------------------------------------------------------
 
     /**
@@ -654,7 +691,9 @@ class Commands
                 'limit' => isset($params['limit']) ? (int) $params['limit'] : null,
             ], fn($v) => null !== $v)),
             'map' => $this->nha->world->getMap(),
-            'scene' => $this->nha->world->getScene((bool) ($params['static'] ?? true)),
+            // Omit the multi-megabyte static biome/deposit layers by default in
+            // Discord board previews (`jsonMessage()` truncates at 3,800 chars).
+            'scene' => $this->nha->world->getScene((bool) ($params['static'] ?? false)),
             'structures' => $this->nha->world->getStructures(),
             'relations' => $this->nha->social->getRelations(),
             'contracts' => $this->nha->economy->getContracts(),
@@ -681,6 +720,7 @@ class Commands
             'terraform' => $this->nha->world->getTerraform((string) ($params['body'] ?? '')),
             'vault' => $this->nha->world->getVault(),
             'treasury' => $this->nha->meta->getTreasury(),
+            'ark' => $this->nha->meta->getArk(),
             'guild', 'guild_pending', 'pending' => $this->nha->social->getGuildPending((int) ($params['limit'] ?? 15)),
             default => null,
         };
@@ -737,6 +777,12 @@ class Commands
     public function depot(): PromiseInterface
     {
         return $this->board('depot');
+    }
+
+    /** Reads the `ark` board (Apocalypse Ark countdown, phase and boarding totals). */
+    public function ark(): PromiseInterface
+    {
+        return $this->board('ark');
     }
 
     /** Reads the `agent` board for one agent's public info. */

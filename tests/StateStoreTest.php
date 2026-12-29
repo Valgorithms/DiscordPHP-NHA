@@ -615,4 +615,51 @@ class StateStoreTest extends NHAUnitTestCase
         $reloaded = new StateStore($this->path);
         $this->assertTrue($reloaded->rideCooldownActive(7, 101));
     }
+
+    /**
+     * @covers \NHA\StateStore
+     */
+    public function testBatchCoalescesMultipleMutationsIntoSingleAtomicWrite(): void
+    {
+        $store = new StateStore($this->path);
+        $store->setDefaultAgent(7, 'tok');
+        $mtimeBefore = filemtime($this->path);
+
+        $result = $store->batch(function () use ($store): string {
+            $store->recordFuelGoal(7, 250);
+            $store->recordCombineSignature(7, 'aluminum+carbon');
+            $store->recordDeadCombine(7, 'herb+metal');
+            $this->assertSame(['default_agent' => 7, 'default_agent_token' => 'tok'], json_decode((string) file_get_contents($this->path), true), 'disk is untouched mid-batch');
+
+            return 'done';
+        });
+
+        $this->assertSame('done', $result);
+        $reloaded = new StateStore($this->path);
+        $this->assertSame(250, $reloaded->fuelGoal(7));
+        $this->assertSame(['aluminum+carbon'], $reloaded->getTriedCombineSignatures(7));
+        $this->assertSame(['herb+metal'], $reloaded->getDeadCombines(7));
+        $this->assertGreaterThanOrEqual($mtimeBefore, filemtime($this->path));
+    }
+
+    /**
+     * @covers \NHA\State\PositionStateTrait
+     */
+    public function testRecordObservationSkipsDiskRewriteWhenPositionAndTickAreUnchanged(): void
+    {
+        $store = new StateStore($this->path);
+        $obs = new \NHA\Parts\AgentObservation(142287, ['position' => [30, 118], 'tick' => 1099632]);
+        $store->recordObservation(142287, $obs);
+        $first = file_get_contents($this->path);
+
+        // Mutate file timestamp / whitespace marker on disk without changing store memory:
+        // a redundant same-tick observation must not rewrite the file.
+        file_put_contents($this->path, $first . "\n");
+        $store->recordObservation(142287, $obs);
+        $this->assertSame($first . "\n", file_get_contents($this->path));
+
+        // Advancing the tick writes through as usual.
+        $store->recordObservation(142287, new \NHA\Parts\AgentObservation(142287, ['position' => [30, 118], 'tick' => 1099633]));
+        $this->assertSame(1099633, new StateStore($this->path)->getAgentPosition(142287)['tick']);
+    }
 }

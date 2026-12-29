@@ -225,10 +225,15 @@ final class Snapshot
     }
 
     /**
-     * Map keys sorted at every depth; lists keep their order.
+     * Map keys sorted at every depth; lists keep their order. Integral floats
+     * (`2.0`) are normalised to `int` (`2`) because JSON makes no distinction
+     * between `2` and `2.0`.
      */
     public static function canonical(mixed $v): mixed
     {
+        if (is_float($v) && is_finite($v) && floor($v) === $v && $v >= (float) PHP_INT_MIN && $v <= (float) PHP_INT_MAX) {
+            return (int) $v;
+        }
         if (! is_array($v)) {
             return $v;
         }

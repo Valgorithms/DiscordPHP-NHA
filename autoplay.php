@@ -156,10 +156,9 @@ $meshRuntime = MeshRuntime::create(
 );
 $auditTrail = $meshRuntime->auditTrail();
 
-// NHA extends the Discord client and its constructor unconditionally opens a
-// Discord gateway connection, which 4004s with the empty token used here. That
-// is harmless for autoplay (which only needs the NHA REST client), but noisy:
-// give the Discord half a silent logger and swallow its auth-failure rejection.
+// Headless mode (`connect_discord => false`) skips opening a Discord WebSocket
+// gateway connection or `applications/@me` probe, since autoplay only uses the
+// NHA REST client.
 set_rejection_handler(static function (\Throwable $e) use ($logger, $scrub): void {
     if ($e instanceof \Discord\Http\Exceptions\InvalidTokenException) {
         return;
@@ -170,6 +169,7 @@ set_rejection_handler(static function (\Throwable $e) use ($logger, $scrub): voi
 $nha = new NHA([
     'nha_token' => $token,
     'nha_base_url' => getenv('NHA_BASE_URL') ?: '',
+    'connect_discord' => false,
     'token' => '',
     'logger' => new NullLogger(),
     'loop' => $loop,

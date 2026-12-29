@@ -228,4 +228,46 @@ class VerbsTraitTest extends NHAUnitTestCase
         $this->assertSame('steal', $subject->verb);
         $this->assertSame(['from' => 5, 'part' => 'wing'], $subject->args);
     }
+
+    /**
+     * @covers \NHA\VerbsTrait
+     */
+    public function testUnlockSendsOrderedCodeList(): void
+    {
+        $subject = $this->subject();
+        $subject->unlock(1, ['spiral', 'tower', 'eye', 'river', 'seed', 'star']);
+
+        $this->assertSame('unlock', $subject->verb);
+        $this->assertSame(['code' => ['spiral', 'tower', 'eye', 'river', 'seed', 'star']], $subject->args);
+    }
+
+    /**
+     * @covers \NHA\VerbsTrait
+     */
+    public function testArkBoardSupportsAutoPackExplicitPriorityAndEmptyCabin(): void
+    {
+        $subject = $this->subject();
+
+        $subject->arkBoard(1);
+        $this->assertSame('ark_board', $subject->verb);
+        $this->assertSame([], $subject->args);
+
+        $subject->arkBoard(1, ['crystal', 'metal', 'wood']);
+        $this->assertSame(['priority' => ['crystal', 'metal', 'wood']], $subject->args);
+
+        $subject->arkBoard(1, []);
+        $this->assertSame(['priority' => []], $subject->args);
+    }
+
+    /**
+     * @covers \NHA\VerbsTrait
+     */
+    public function testArkPackForwardsOptionalPriority(): void
+    {
+        $subject = $this->subject();
+
+        $subject->arkPack(1, ['silicon', 'copper']);
+        $this->assertSame('ark_pack', $subject->verb);
+        $this->assertSame(['priority' => ['silicon', 'copper']], $subject->args);
+    }
 }

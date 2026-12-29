@@ -28,15 +28,15 @@ flowchart TD
     pollC -- "rejected &amp; was combine" --> dead[state.recordDeadCombine sig]
     pollC -- "rejected &amp; was depart" --> deprej["state.recordDepartRejection<br/>&#8594; 12-tick retry cooldown;<br/>TWR / no-landing_gear reason<br/>&#8594; park the dest &#40;+ all gear bodies&#41; unreachable for the run"]
     pollC -- applied / rejected / gone --> clr[state.clearQueuedIntent]
-    pollC -- pending / none --> rules
-    mergeK --> rules
-    dead --> rules
-    deprej --> rules
-    clr --> rules
-    rules[knownCombines&#40;&#41;<br/>re-pull GET /rules &#8804; every 90s] --> prof["AgentRepository::getAgentInfo<br/>&#40;the world's activity feed; best-effort&#41;"]
-    prof --> obs[NHA::observe]
-    obs --> capfeed["reviewCapabilityFeed:<br/>fold every NEW rejected act from /agent/&#123;id&#125;.recent<br/>through RejectionClassifier &#8594; state.recordCapability<br/>&#40;needs_part / capability / needs_item / needs_enum&#41;;<br/>clear a needs_item block once its item is held;<br/>advance the review high-water tick"]
-    capfeed --> colony["on a body surface &#8594; GET /colony/&#123;body&#125;<br/>&#40;best-effort; empty board otherwise&#41;<br/>hints: _colony_done &#40;done &#8746; out of reach&#41;;<br/>_no_objective &#40;no reachable body with work, no fundable board, no sealed vault&#41;"]
+    pollC -- pending / none --> prefetch
+    mergeK --> prefetch
+    dead --> prefetch
+    deprej --> prefetch
+    clr --> prefetch
+    prefetch["parallel prefetch:<br/>knownCombines &#40;GET /rules &#8804; every 90s&#41;<br/>agentProfile &#40;GET /agent/&#123;id&#125;, cached 60s between quiet turns&#41;<br/>NHA::observe &#40;with X-Agent-Token&#41;"] --> ark{ark.boarding &amp;<br/>!ark.mine.aboard?}
+    ark -- yes --> arkB[["&#128760; ark_board &#40;reserves cabin + seals cargo&#41;"]]
+    ark -- no --> capfeed["reviewCapabilityFeed:<br/>fold every NEW rejected act from /agent/&#123;id&#125;.recent<br/>through RejectionClassifier &#8594; state.recordCapability<br/>&#40;needs_part / capability / needs_item / needs_enum&#41;;<br/>clear a needs_item block once its item is held;<br/>advance the review high-water tick"]
+    capfeed --> colony["colony board: reuse observe.colony or GET /expansion,<br/>else GET /colony/&#123;body&#125;;<br/>hints: _colony_done &#40;done &#8746; out of reach&#41;;<br/>_no_objective &#40;no reachable body with work, no fundable board, no sealed vault&#41;"]
     colony --> downed{downed?}
     downed -- yes --> skipD[["&#129657; skip"]]
     downed -- no --> stance["Stance::pick &#8594; aggressive &#40;defend&#41; / quartermaster &#8594; researcher &#8594; expansionist<br/>&#40;the resupply chain, then the mission; persisted&#41;"]

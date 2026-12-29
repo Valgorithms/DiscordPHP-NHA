@@ -13,7 +13,10 @@ declare(strict_types=1);
 
 namespace NHA;
 
+use Discord\Http\DriverInterface;
 use Discord\Http\Drivers\Guzzle;
+use Discord\Http\Http as DiscordHttp;
+use Discord\Http\Request as DiscordRequest;
 use Discord\MessageCommandClient;
 use Discord\Parts\User\Client as DiscordClient;
 use Discord\Repository\EmojiRepository;
@@ -25,7 +28,12 @@ use Discord\Repository\StickerPackRepository;
 use Discord\Repository\UserRepository;
 use NHA\Http\Endpoint;
 use NHA\Http\Http;
+use NHA\Http\ReactBrowser;
 use NHA\Parts\AgentObservation;
+use Psr\Http\Message\ResponseInterface;
+use React\Dns\Config\Config as DnsConfig;
+use React\Http\Message\Response;
+use React\Promise\Deferred;
 use React\Promise\PromiseInterface;
 use NHA\Repository\AgentRepository;
 use NHA\Repository\DepositsRepository;
@@ -66,12 +74,38 @@ use NHA\Repository\WorldRepository;
  * @property SocialRepository         $social
  * @property WorldRepository          $world
  *
- * @version 3.27.3
+ * @version 3.28.0
  */
 class NHA extends MessageCommandClient
 {
     use HelperTrait;
     use VerbsTrait;
+
+    /**
+     * Properties exposed directly via {@see __get()} and {@see __isset()} without
+     * delegating to `$this->client` (O(1) key lookup).
+     *
+     * @var array<string, true>
+     */
+    private const ALLOWED_PROPERTIES = [
+        'loop' => true,
+        'options' => true,
+        'logger' => true,
+        'http' => true,
+        'nha_http' => true,
+        'application_commands' => true,
+    ];
+
+    /**
+     * Default Guzzle options for NHA world HTTP calls: bounded connect/read
+     * timeouts so a stalled upstream connection never wedges the event loop.
+     *
+     * @var array<string, float>
+     */
+    public const DEFAULT_NHA_HTTP_OPTIONS = [
+        'connect_timeout' => 10.0,
+        'timeout' => 30.0,
+    ];
 
     /**
      * The extended Client class.
@@ -86,6 +120,17 @@ class NHA extends MessageCommandClient
      * @var bool
      */
     protected bool $clientUpgraded = false;
+
+    /**
+     * Whether the Discord gateway and REST bootstrap are enabled (`false` in
+     * headless NHA-only runners such as `autoplay.php`).
+     */
+    protected bool $connectDiscord = true;
+
+    /**
+     * Local no-network Discord HTTP client used when `$connectDiscord` is false.
+     */
+    private ?DiscordHttp $headlessDiscordHttp = null;
 
     /**
      * In-memory cache of the last observation received per agent id. This is a
@@ -121,14 +166,30 @@ class NHA extends MessageCommandClient
      * @param array $options DiscordPHP client options, plus:
      *                       - `nha_token`: the NHA action token for the default agent (kept out of the parent);
      *                       - `nha_base_url`: override the world base URL (e.g. a local instance); empty uses {@see Http::BASE_URL};
-     *                       - `socket_options`: passed to the Guzzle HTTP driver.
+     *                       - `nha_http_options`: Guzzle client options for NHA requests (merged over {@see DEFAULT_NHA_HTTP_OPTIONS});
+     *                       - `connect_discord`: when `false`, skips Discord gateway WebSocket login and `applications/@me` network calls for headless NHA-only runners;
+     *                       - `socket_options`: DiscordPHP React socket options.
      *                       A Guzzle driver is used for NHA calls because react/socket stalls on the live host's TLS.
      */
     public function __construct(array $options = [])
     {
         $this->agentToken = (string) ($options['nha_token'] ?? '');
         $nhaBaseUrl = (string) ($options['nha_base_url'] ?? '');
-        unset($options['nha_token'], $options['nha_base_url']);
+        $nhaHttpOptions = array_replace(self::DEFAULT_NHA_HTTP_OPTIONS, (array) ($options['nha_http_options'] ?? []));
+        $this->connectDiscord = (bool) ($options['connect_discord'] ?? true);
+        unset($options['nha_token'], $options['nha_base_url'], $options['nha_http_options'], $options['connect_discord']);
+
+        if (! $this->connectDiscord) {
+            $options['socket_options'] = ['dns' => false, 'tcp' => false, 'tls' => false, 'unix' => false];
+        }
+
+        if (! isset($options['dnsConfig'])) {
+            if (($options['socket_options']['dns'] ?? null) === false) {
+                $options['dnsConfig'] = new DnsConfig();
+            } elseif (! is_string($options['socket_options']['dns'] ?? null)) {
+                $options['dnsConfig'] = ReactBrowser::dnsConfig();
+            }
+        }
 
         parent::__construct($options);
 
@@ -137,11 +198,55 @@ class NHA extends MessageCommandClient
             '',
             $this->loop,
             $this->options['logger'] ?? null,
-            new Guzzle($this->loop, $options['socket_options'] ?? []),
+            new Guzzle($this->loop, $nhaHttpOptions),
             $nhaBaseUrl,
         );
 
         $this->ensureClient();
+    }
+
+    /**
+     * Skips opening a Discord WebSocket connection when running in headless NHA-only mode.
+     */
+    public function connectWs(): void
+    {
+        if (! $this->connectDiscord) {
+            return;
+        }
+
+        parent::connectWs();
+    }
+
+    /**
+     * Returns a local no-network Discord HTTP client in headless mode so
+     * DiscordPHP's bootstrap `applications/@me` probe resolves in memory.
+     */
+    public function getHttpClient(): DiscordHttp
+    {
+        if ($this->connectDiscord) {
+            return parent::getHttpClient();
+        }
+
+        return $this->headlessDiscordHttp ??= new DiscordHttp('', $this->loop, $this->logger, new class ($this->loop) implements DriverInterface {
+            public function __construct(private \React\EventLoop\LoopInterface $loop) {}
+
+            public function runRequest(DiscordRequest $request): PromiseInterface
+            {
+                if (! str_ends_with($request->getUrl(), '/applications/@me')) {
+                    $deferred = new Deferred();
+                    $deferred->reject(new \LogicException('Discord HTTP is disabled when connect_discord is false.'));
+
+                    return $deferred->promise();
+                }
+
+                $deferred = new Deferred();
+                $this->loop->futureTick(static function () use ($deferred): void {
+                    $deferred->resolve(new Response(200, ['Content-Type' => 'application/json'], '{"id":"0","name":"nha-headless"}'));
+                });
+
+                return $deferred->promise();
+            }
+        });
     }
 
     /**
@@ -413,9 +518,7 @@ class NHA extends MessageCommandClient
      */
     public function __get(string $name)
     {
-        static $allowed = ['loop', 'options', 'logger', 'http', 'nha_http', 'application_commands'];
-
-        if (in_array($name, $allowed)) {
+        if (isset(self::ALLOWED_PROPERTIES[$name])) {
             return $this->{$name};
         }
 
@@ -433,9 +536,7 @@ class NHA extends MessageCommandClient
      */
     public function __isset(string $name): bool
     {
-        static $allowed = ['loop', 'options', 'logger', 'http', 'nha_http', 'application_commands'];
-
-        if (in_array($name, $allowed)) {
+        if (isset(self::ALLOWED_PROPERTIES[$name])) {
             return isset($this->{$name});
         }
 

@@ -33,15 +33,9 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.4'
-          extensions: mbstring, zlib
+          php-version: '8.6'
+          extensions: mbstring, zlib, sodium
           coverage: none
-
-      # Same resolution as ci.yml.
-      - name: Fetch sibling libraries
-        run: |
-          git clone --depth 1 https://github.com/discord-php/DiscordPHP.git ../DiscordPHP
-          git clone --depth 1 https://github.com/discord-php/DiscordPHP-Http.git ../DiscordPHP-Http
 
       - name: Install dependencies
         run: COMPOSER_ROOT_VERSION=dev-main composer install --no-interaction --prefer-dist --no-progress --no-dev

@@ -3827,4 +3827,93 @@ class AutoPlayerTest extends NHAUnitTestCase
         self::assertNotSame($mark, AutoPlayer::worldMark($board, ['updates' => [['tick' => 5], ['tick' => 9], ['tick' => 12]]]), 'an operator update');
         self::assertNotSame($mark, AutoPlayer::worldMark($board . "\n- c/z 0% done", ['updates' => [['tick' => 9]]]), 'a new module');
     }
+
+    /**
+     * @covers \NHA\Brain\AutoPlayer::step
+     */
+    public function testArkBoardingFiresOnceEvenWhileDownedAndStopsOnceAboard(): void
+    {
+        $state = new StateStore($this->statePath);
+        $downedNotAboard = [
+            'tick' => 100,
+            'downed_until' => 150,
+            'position' => [10, 20],
+            'ark' => ['boarding' => true, 'mine' => ['aboard' => false]],
+        ];
+
+        $player = new AutoPlayer($this->nhaWith($downedNotAboard), $this->brainReturning('{"verb":"mine","args":{"n":1}}'), $state);
+        $player->step(142285, 'tok');
+
+        self::assertCount(1, $this->posts);
+        self::assertSame('ark_board', $this->posts[0][1]['verb']);
+        self::assertSame('ark', $player->lastTurn(142285)['source']);
+
+        // Once confirmed aboard, a model-proposed `ark_board` is replaced rather than spammed.
+        $this->posts = [];
+        $aboard = [
+            'tick' => 105,
+            'downed_until' => 0,
+            'position' => [10, 20],
+            'inventory' => ['iron' => 50, 'credits' => 100],
+            'ark' => ['boarding' => true, 'mine' => ['aboard' => true, 'weight' => 80]],
+        ];
+        new AutoPlayer($this->nhaWith($aboard), $this->brainReturning('{"verb":"ark_board","args":{}}'), $state)->step(142285, 'tok');
+        self::assertNotSame('ark_board', $this->posts[0][1]['verb']);
+    }
+
+    /**
+     * @covers \NHA\Brain\AutoPlayer::step
+     */
+    public function testEmbeddedColonyInObservationAndCachedProfileSkipRedundantHttpGets(): void
+    {
+        $gets = [];
+        $payload = [
+            'tick' => 500,
+            'downed_until' => 0,
+            'position' => [10, 10],
+            'inventory' => ['credits' => 500, 'metal' => 50],
+            'expansion' => ['at_body' => 'deimos', 'location' => 'on_deimos', 'place' => ['where' => 'body_surface']],
+            'colony' => [
+                'body' => 'deimos',
+                'cap_pct_per_agent' => 60,
+                'complete' => false,
+                'modules' => [[
+                    'module' => 'pad',
+                    'complete' => false,
+                    'need' => ['metal' => 100],
+                    'remaining' => ['metal' => 100],
+                    'contrib' => [],
+                ]],
+            ],
+            'bodies' => ['deimos' => ['colony' => ['modules' => [['module' => 'pad', 'complete' => false, 'need' => ['metal' => 100], 'remaining' => ['metal' => 100], 'contrib' => []]]]]],
+        ];
+
+        $http = $this->getMockBuilder(Http::class)->disableOriginalConstructor()->onlyMethods(['get', 'post'])->getMock();
+        $http->method('get')->willReturnCallback(static function ($e) use (&$gets, $payload) {
+            $gets[] = (string) $e;
+
+            return resolve((object) $payload);
+        });
+        $http->method('post')->willReturnCallback(function ($e, $c = null) {
+            $this->posts[] = [(string) $e, json_decode(json_encode($c), true)];
+
+            return resolve(['queued_intent' => null, 'tick' => 500]);
+        });
+
+        $nha = getMockNha();
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
+        new \ReflectionProperty(\NHA\Repository\AbstractRepository::class, 'nha_http')->setValue($nha->world, $http);
+        new \ReflectionProperty(\NHA\Repository\AbstractRepository::class, 'nha_http')->setValue($nha->agents, $http);
+
+        $state = new StateStore($this->statePath);
+        $player = new AutoPlayer($nha, $this->brainReturning('{"verb":"wait"}'), $state);
+
+        $player->step(142285, 'tok');
+        self::assertNotContains('colony/deimos', $gets, 'embedded observe.colony avoids separate GET /colony/deimos');
+
+        // Second turn with no unsettled queued intent reuses cached rules and profile.
+        $gets = [];
+        $player->step(142285, 'tok');
+        self::assertSame(['observe/142285'], $gets, 'quiet turn performs only GET /observe/{id}');
+    }
 }

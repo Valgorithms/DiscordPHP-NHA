@@ -63,6 +63,16 @@ final class Bodies
         'venus' => ['dv_need' => 130, 'needs_in_hold' => ['heat_shield', 'acid_skin'], 'needs_gear' => false, 'twr' => 0.9],
     ];
 
+    /** Single-entry memoisation cache for repeated per-turn {@see all()} lookups on the same observation. */
+    private static ?array $lastWindows = null;
+    private static ?array $lastDests = null;
+
+    /** @var array<string,array{dv_need:int,transit_ticks:int,open:bool,opens_in:int,needs_in_hold:list<string>,needs_gear:bool,twr:float,correction_fuel:int,ready:bool,blockers:list<string>}>|null */
+    private static ?array $lastAll = null;
+
+    /** @var array<string,array<string,mixed>>|null */
+    private static ?array $fallbackAll = null;
+
     /**
      * Every destination the world currently offers, cheapest-Δv first.
      *
@@ -82,7 +92,11 @@ final class Bodies
         $dests = (array) (((array) ($ex['preflight'] ?? []))['destinations'] ?? []);
 
         if ($windows === [] && $dests === []) {
-            return self::fromFallback();
+            return self::$fallbackAll ??= self::fromFallback();
+        }
+
+        if (self::$lastAll !== null && $windows === self::$lastWindows && $dests === self::$lastDests) {
+            return self::$lastAll;
         }
 
         $out = [];
@@ -120,7 +134,10 @@ final class Bodies
 
         uasort($out, static fn(array $a, array $b): int => $a['dv_need'] <=> $b['dv_need']);
 
-        return $out;
+        self::$lastWindows = $windows;
+        self::$lastDests = $dests;
+
+        return self::$lastAll = $out;
     }
 
     /**

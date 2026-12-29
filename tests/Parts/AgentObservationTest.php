@@ -240,4 +240,19 @@ class AgentObservationTest extends NHAUnitTestCase
         $this->assertSame('kept', $part->undocumented);
         $this->assertSame(['tick' => 3, 'undocumented' => 'kept'], $part->jsonSerialize());
     }
+
+    /**
+     * @covers \NHA\Parts\AgentObservation
+     */
+    public function testToArrayNormalisesNestedObjectsAndReadsArkStatus(): void
+    {
+        $decoded = (array) json_decode('{"tick":99,"inventory":{"metal":10},"ark":{"boarding":true,"mine":{"aboard":true,"weight":50}}}');
+        $obs = new AgentObservation(7, $decoded);
+
+        $arr = $obs->toArray();
+        $this->assertSame(['metal' => 10], $arr['inventory']);
+        $this->assertTrue($obs->isAboardArk());
+        $this->assertSame(50, $obs->getArk()['mine']['weight']);
+        $this->assertIsObject($obs->jsonSerialize()['inventory'], 'raw payload fidelity is preserved');
+    }
 }

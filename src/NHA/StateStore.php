@@ -55,6 +55,12 @@ class StateStore
 
     protected array $data;
 
+    /** Nesting depth of active {@see batch()} scopes. */
+    private int $batchDepth = 0;
+
+    /** Whether `$data` was mutated inside an active {@see batch()} scope. */
+    private bool $dirty = false;
+
     /**
      * Loads the store from `$path` (an empty state when the file is missing)
      * and sweeps any `.tmp` file left behind by a crash mid-{@see save()}.
@@ -72,12 +78,59 @@ class StateStore
     }
 
     /**
+     * Coalesces every state mutation performed inside `$fn` into at most one
+     * atomic disk write when the outermost batch completes. Supports nesting.
+     *
+     * @template T
+     *
+     * @param callable(): T $fn
+     *
+     * @return T
+     */
+    public function batch(callable $fn): mixed
+    {
+        ++$this->batchDepth;
+        try {
+            $result = $fn();
+        } catch (\Throwable $e) {
+            if (--$this->batchDepth === 0 && $this->dirty) {
+                $this->dirty = false;
+                $this->flush();
+            }
+
+            throw $e;
+        }
+
+        if (--$this->batchDepth === 0 && $this->dirty) {
+            $this->dirty = false;
+            $this->flush();
+        }
+
+        return $result;
+    }
+
+    /**
+     * Marks state dirty inside an active {@see batch()}, or flushes atomically
+     * to disk immediately when called standalone.
+     */
+    protected function save(): void
+    {
+        if ($this->batchDepth > 0) {
+            $this->dirty = true;
+
+            return;
+        }
+
+        $this->flush();
+    }
+
+    /**
      * Atomically persists the current state: writes a sibling temp file then
      * renames it over the target, so a crash (or SIGTERM) mid-write can never
      * leave a truncated file. Encoding and filesystem errors are surfaced to
      * the caller; a failed save must not be mistaken for a durable identity.
      */
-    protected function save(): void
+    protected function flush(): void
     {
         $json = json_encode($this->data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $dir = dirname($this->path);
@@ -119,6 +172,8 @@ class StateStore
         if (! is_array($data)) {
             throw new \UnexpectedValueException('NHA state file must contain a JSON object or array.');
         }
+
+        $this->resetCombineIndexes();
 
         return $data;
     }

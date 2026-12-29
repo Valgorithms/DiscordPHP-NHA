@@ -154,6 +154,16 @@ class Endpoint implements EndpointInterface
      */
     public const TREASURY = 'treasury';
 
+    /**
+     * `GET` the Apocalypse Ark countdown, phase, evacuated geese count, weight
+     * table and aggregate boarding totals (free-form schema).
+     *
+     * @link https://nha.recluse.lol/docs#/meta/ark_status_ark_get
+     *
+     * @since 3.28.0
+     */
+    public const ARK = 'ark';
+
     /** `GET` a body's Expansion colony board. @link https://nha.recluse.lol/docs#/world/colony_ep_colony__body__get */
     public const COLONY = 'colony/:body';
 

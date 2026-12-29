@@ -40,6 +40,9 @@ final class AutoPlayer
     /** Re-pull `GET /rules` at most this often (seconds) so sets invented mid-run enter the known list. */
     private const RULES_TTL = 90;
 
+    /** Re-pull `GET /agent/{id}` at most this often (seconds) when no queued intent settled in between. */
+    private const PROFILE_TTL = 60.0;
+
     /**
      * Known recipes that stay worth repeating — infrastructure intermediates,
      * not research. These are never blocked by the "already tried / world-known"
@@ -150,6 +153,14 @@ final class AutoPlayer
     private float $knownFetchedAt = 0.0;
 
     /**
+     * In-memory cache of `GET /agent/{id}` per agent (`agent_id => ['profile' => object, 'at' => float]`),
+     * refreshed whenever a queued intent is being settled or {@see PROFILE_TTL} elapses.
+     *
+     * @var array<int, array{profile: object, at: float}>
+     */
+    private array $profileCache = [];
+
+    /**
      * @param NHA          $nha     The NHA client used to observe and submit intents.
      * @param AgentBrain   $brain   Turns an observation into a `{verb, args, reason}` decision.
      * @param StateStore   $state   Durable store; also attached to `$nha` here so a standalone
@@ -176,15 +187,41 @@ final class AutoPlayer
      * into `composite`, or metal earmarked for the next part — and the reserve
      * drops back once those parts are built.
      *
-     * @param array<string,mixed> $raw the observation array
+     * @param array<string,mixed>    $raw  the observation array
+     * @param array<string,int>|null $bill precomputed {@see Ladder::shipMaterialPlan()} to avoid recomputing in loops
      */
-    private function reserveFor(string $res, array $raw): int
+    private function reserveFor(string $res, array $raw, ?array $bill = null): int
     {
         $key = strtolower($res);
         $base = self::BUILD_MATERIAL_RESERVE[$key] ?? 0;
-        $bill = Ladder::shipMaterialPlan($raw);
+        $bill ??= Ladder::shipMaterialPlan($raw);
 
         return max($base, (int) ($bill[$key] ?? 0));
+    }
+
+    /**
+     * Fetches `GET /agent/{id}` or returns the cached profile when no queued
+     * intent needs settling and {@see PROFILE_TTL} has not elapsed.
+     *
+     * @return PromiseInterface<object|null>
+     */
+    private function agentProfile(int $agent_id, bool $forceRefresh): PromiseInterface
+    {
+        $cached = $this->profileCache[$agent_id] ?? null;
+        if (! $forceRefresh && $cached !== null && (microtime(true) - $cached['at']) < self::PROFILE_TTL) {
+            return resolve($cached['profile']);
+        }
+
+        return $this->nha->agents->getAgentInfo($agent_id)->then(
+            function ($p) use ($agent_id): ?object {
+                if (is_object($p)) {
+                    $this->profileCache[$agent_id] = ['profile' => $p, 'at' => microtime(true)];
+                }
+
+                return is_object($p) ? $p : null;
+            },
+            fn(): ?object => ($this->profileCache[$agent_id]['profile'] ?? null),
+        );
     }
 
     /**
@@ -496,6 +533,7 @@ final class AutoPlayer
     private const ADVANCING_VERBS = [
         'construct', 'finalize', 'combine', 'build', 'deploy', 'invest', 'fulfill',
         'plant', 'ally', 'accept_ally', 'attack', 'heal', 'distress', 'unlock',
+        'ark_board', 'ark_pack',
     ];
 
     /**
@@ -722,10 +760,7 @@ final class AutoPlayer
     /** A bare view of the world, with this turn's hints merged back in. */
     private function withHints(AgentObservation $observation): array
     {
-        $raw = json_decode(json_encode($observation->jsonSerialize()), true);
-        $raw = is_array($raw) ? $raw : [];
-
-        return $raw + ($this->turnHints[$observation->agentId] ?? []);
+        return $observation->toArray() + ($this->turnHints[$observation->agentId] ?? []);
     }
 
     /**
@@ -1298,6 +1333,7 @@ final class AutoPlayer
         }
 
         if ($objective === 'research') {
+            $shipBill = Ladder::shipMaterialPlan($raw);
             $raws = [];
             foreach ($inv as $res => $qty) {
                 if (in_array($res, ['credits', 'engine', 'motor', 'chip', 'frame', 'fuel'], true) || ! is_numeric($qty) || $qty <= 0) {
@@ -1314,7 +1350,7 @@ final class AutoPlayer
                 // Skip a build material that is only at (or below) its reserve —
                 // spending it on research would just be blocked by the guardrail.
                 // The reserve rises to cover whatever the live ship bill needs.
-                $reserve = $this->reserveFor((string) $res, $raw);
+                $reserve = $this->reserveFor((string) $res, $raw, $shipBill);
                 if ($reserve > 0 && (int) $qty <= $reserve) {
                     continue;
                 }
@@ -1382,57 +1418,59 @@ final class AutoPlayer
      */
     private function reviewCapabilityFeed(int $agent_id, ?object $profile, array $inventory): void
     {
-        // A held consumable clears its gating `needs_item` entry regardless of
-        // whether the feed came back this turn.
-        $this->state->clearCapabilitiesWithItem($agent_id, $inventory);
+        $this->state->batch(function () use ($agent_id, $profile, $inventory): void {
+            // A held consumable clears its gating `needs_item` entry regardless of
+            // whether the feed came back this turn.
+            $this->state->clearCapabilitiesWithItem($agent_id, $inventory);
 
-        $recent = [];
-        if (is_object($profile)) {
-            try {
-                $recent = (array) ($profile->recent ?? []);
-            } catch (\Throwable) {
-                $recent = [];
+            $recent = [];
+            if (is_object($profile)) {
+                try {
+                    $recent = (array) ($profile->recent ?? []);
+                } catch (\Throwable) {
+                    $recent = [];
+                }
             }
-        }
-        if ($recent === []) {
-            return;
-        }
-
-        $since = $this->state->capabilityReviewTick($agent_id);
-        $highWater = $since;
-        foreach ($recent as $entry) {
-            $entry = (array) $entry;
-            $etick = (int) ($entry['tick'] ?? 0);
-            if ($etick <= $since) {
-                continue;
-            }
-            $highWater = max($highWater, $etick);
-
-            if (($entry['kind'] ?? '') !== 'act') {
-                continue;
-            }
-            $data = (array) ($entry['data'] ?? []);
-            if (($data['status'] ?? '') !== 'rejected') {
-                continue;
+            if ($recent === []) {
+                return;
             }
 
-            // The feed carries no args — everything the classifier needs is in
-            // the verb + the engine's reason string. Any extra keys the world
-            // adds to `data` later are passed through as best-effort args.
-            $args = array_diff_key($data, array_flip(['verb', 'result', 'status']));
-            $hit = RejectionClassifier::classify((string) ($data['verb'] ?? ''), $args, (string) ($data['result'] ?? ''));
-            if ($hit === null) {
-                continue;
-            }
-            $this->state->recordCapability($agent_id, $hit['key'], $hit['class'], $hit['reason'], $etick, $hit['item']);
-        }
+            $since = $this->state->capabilityReviewTick($agent_id);
+            $highWater = $since;
+            foreach ($recent as $entry) {
+                $entry = (array) $entry;
+                $etick = (int) ($entry['tick'] ?? 0);
+                if ($etick <= $since) {
+                    continue;
+                }
+                $highWater = max($highWater, $etick);
 
-        // Advance only across a feed we actually walked — never regress, and
-        // never jump to the live tick (that would skip entries the feed has
-        // not surfaced yet).
-        if ($highWater > $since) {
-            $this->state->setCapabilityReviewTick($agent_id, $highWater);
-        }
+                if (($entry['kind'] ?? '') !== 'act') {
+                    continue;
+                }
+                $data = (array) ($entry['data'] ?? []);
+                if (($data['status'] ?? '') !== 'rejected') {
+                    continue;
+                }
+
+                // The feed carries no args — everything the classifier needs is in
+                // the verb + the engine's reason string. Any extra keys the world
+                // adds to `data` later are passed through as best-effort args.
+                $args = array_diff_key($data, array_flip(['verb', 'result', 'status']));
+                $hit = RejectionClassifier::classify((string) ($data['verb'] ?? ''), $args, (string) ($data['result'] ?? ''));
+                if ($hit === null) {
+                    continue;
+                }
+                $this->state->recordCapability($agent_id, $hit['key'], $hit['class'], $hit['reason'], $etick, $hit['item']);
+            }
+
+            // Advance only across a feed we actually walked — never regress, and
+            // never jump to the live tick (that would skip entries the feed has
+            // not surfaced yet).
+            if ($highWater > $since) {
+                $this->state->setCapabilityReviewTick($agent_id, $highWater);
+            }
+        });
     }
 
     /**
@@ -1583,115 +1621,115 @@ final class AutoPlayer
 
         // The world's own activity feed ({@see RejectionClassifier}) — every
         // rejected act with its reason, so a refusal that landed between intent
-        // polls is not lost. Best-effort: a failed lookup just omits it.
-        $profile = $this->nha->agents->getAgentInfo($agent_id)->then(
-            static fn($p) => $p,
-            static fn(): ?object => null,
-        );
+        // polls is not lost. Cached between quiet turns and run concurrently
+        // with `observe()` rather than sequentially ahead of it.
+        $profile = $this->agentProfile($agent_id, $lastQueued !== null);
 
-        return all(['outcome' => $outcome, 'known' => $this->knownCombines(), 'profile' => $profile])->then(fn(array $pre) => $this->nha->observe($agent_id, $token)->then(function (AgentObservation $observation) use ($agent_id, $token, $last, $pre) {
+        return all([
+            'outcome' => $outcome,
+            'known' => $this->knownCombines(),
+            'profile' => $profile,
+            'observation' => $this->nha->observe($agent_id, $token),
+        ])->then(function (array $pre) use ($agent_id, $token, $last) {
+            /** @var AgentObservation $observation */
+            $observation = $pre['observation'];
             $tick = (int) ($observation->get('tick') ?? 0);
             $downedUntil = (int) ($observation->get('downed_until') ?? 0);
+            $rawObs = $observation->toArray();
+
+            // Apocalypse Ark evacuation (`GET /ark` + authenticated `observe.ark`):
+            // `ark_board` works from anywhere — even while downed or in transit —
+            // reserves the agent's cabin across the wipe, and auto-packs cargo.
+            // Submit it once when boarding is open and an authenticated observe
+            // confirms `ark.mine.aboard === false`.
+            $ark = is_array($rawObs['ark'] ?? null) ? $rawObs['ark'] : null;
+            if (
+                $ark !== null
+                && ! empty($ark['boarding'])
+                && is_array($ark['mine'] ?? null)
+                && empty($ark['mine']['aboard'])
+                && ($last['verb'] ?? '') !== 'ark_board'
+                && $this->state->recentRefusal($agent_id, 'ark_board', [], $tick) === null
+            ) {
+                $altNow = (int) ($observation->get('altitude') ?? 0);
+                $this->lastTurn[$agent_id] = ['tick' => $tick, 'source' => 'ark', 'verb' => 'ark_board'];
+
+                return $this->nha->intentWithToken($agent_id, $token, 'ark_board', [])
+                    ->then(function ($queued) use ($agent_id, $tick, $altNow): string {
+                        $queuedId = ((array) $queued)['queued_intent'] ?? null;
+                        $this->state->recordDecision($agent_id, [
+                            'verb' => 'ark_board',
+                            'args' => [],
+                            'reason' => 'Apocalypse Ark boarding is open — reserve cabin and seal cargo',
+                            'queued_intent' => $queuedId,
+                            'tick' => $tick,
+                            'alt' => $altNow,
+                            'source' => 'ark',
+                        ]);
+                        $ref = $queuedId !== null ? " (queued #{$queuedId})" : '';
+
+                        return "🛸 Agent #{$agent_id} → **ark_board**{$ref}\n> Apocalypse Ark boarding is open — reserve cabin and seal cargo";
+                    });
+            }
 
             if ($downedUntil > $tick) {
                 return resolve("🩹 Agent #{$agent_id} is downed until tick {$downedUntil} — skipping.");
             }
 
-            $rawObs = json_decode(json_encode($observation->jsonSerialize()), true);
-            $rawObs = is_array($rawObs) ? $rawObs : [];
+            // Coalesce per-turn bookkeeping updates into a single atomic state flush.
+            $this->state->batch(function () use ($agent_id, &$rawObs, $pre): void {
+                $this->reviewCapabilityFeed($agent_id, $pre['profile'] ?? null, (array) ($rawObs['inventory'] ?? []));
 
-            // Fold the world's activity feed into the capability ledger before
-            // deciding: durable rejections (`needs_part`, `capability`,
-            // `needs_item`, `needs_enum`) gate a retry; a held item clears its
-            // `needs_item` entry.
-            $this->reviewCapabilityFeed($agent_id, $pre['profile'] ?? null, (array) ($rawObs['inventory'] ?? []));
+                $fuelOnHand = (int) (($inv0 = (array) ($rawObs['inventory'] ?? []))['cryo_fuel'] ?? 0)
+                    + (int) ($inv0['hydrogen'] ?? 0) + (int) ($inv0['helium3'] ?? 0);
+                foreach (array_reverse((array) (is_object($pre['profile'] ?? null) ? ($pre['profile']->recent ?? []) : [])) as $e) {
+                    $d = (array) (((array) $e)['data'] ?? []);
+                    if ('depart' !== ($d['verb'] ?? '') || 'rejected' !== ($d['status'] ?? '')) {
+                        continue;
+                    }
+                    if (($goal = Ladder::fuelTargetFromRejection((string) ($d['result'] ?? ''), $fuelOnHand)) !== null) {
+                        $this->state->recordFuelGoal($agent_id, $goal);
+                    }
+                    break;
+                }
 
-            // Learn the REAL fuel bar from the engine's own Δv rejection.
-            // `Ladder::DEPART_FUEL_MIN` (90) is sized for the moons; with both
-            // moons skipped the live destinations are Mars (100) and Venus
-            // (130), which want ~226 and ~470 units on this hull. Until 3.5.5
-            // the brain declared itself flight-ready at 90, held for a window,
-            // departed, and was refused — 47 times in one evening on 6,320
-            // unspent credits. Capture the solved goal ONCE, at the rejection
-            // (the derivation needs the fuel load from that moment), then let
-            // the ladder spend against it.
-            $fuelOnHand = (int) (($inv0 = (array) ($rawObs['inventory'] ?? []))['cryo_fuel'] ?? 0)
-                + (int) ($inv0['hydrogen'] ?? 0) + (int) ($inv0['helium3'] ?? 0);
-            foreach (array_reverse((array) (is_object($pre['profile'] ?? null) ? ($pre['profile']->recent ?? []) : [])) as $e) {
-                $d = (array) (((array) $e)['data'] ?? []);
-                if ('depart' !== ($d['verb'] ?? '') || 'rejected' !== ($d['status'] ?? '')) {
-                    continue;
+                $gateRefusedAt = 0;
+                foreach ((array) (is_object($pre['profile'] ?? null) ? ($pre['profile']->recent ?? []) : []) as $e) {
+                    $e = (array) $e;
+                    $d = (array) ($e['data'] ?? []);
+                    if ('depart' === ($d['verb'] ?? '') && 'rejected' === ($d['status'] ?? '')
+                        && str_contains(strtolower((string) ($d['result'] ?? '')), 'warp gate carries body cargo')
+                    ) {
+                        $gateRefusedAt = max($gateRefusedAt, (int) ($e['tick'] ?? 0));
+                    }
                 }
-                if (($goal = Ladder::fuelTargetFromRejection((string) ($d['result'] ?? ''), $fuelOnHand)) !== null) {
-                    $this->state->recordFuelGoal($agent_id, $goal);
+                if ($gateRefusedAt > $this->state->gateCargoRefusedAt($agent_id)) {
+                    $this->state->recordGateCargoRefusal($agent_id, $gateRefusedAt);
                 }
-                break;
-            }
-            // A warp gate that refused our body cargo will refuse it again until
-            // the haul changes. The engine says so in plain words and offers the
-            // way out ("…fly it the long way"), so the rejection is the teacher:
-            // remember it, stamped with the tick the engine actually said no,
-            // and let {@see Ladder::departRefusal()} stop the next closed-window
-            // attempt before it is filed. Newest refusal wins.
-            $gateRefusedAt = 0;
-            foreach ((array) (is_object($pre['profile'] ?? null) ? ($pre['profile']->recent ?? []) : []) as $e) {
-                $e = (array) $e;
-                $d = (array) ($e['data'] ?? []);
-                if ('depart' === ($d['verb'] ?? '') && 'rejected' === ($d['status'] ?? '')
-                    && str_contains(strtolower((string) ($d['result'] ?? '')), 'warp gate carries body cargo')
-                ) {
-                    $gateRefusedAt = max($gateRefusedAt, (int) ($e['tick'] ?? 0));
+                if (($goal = $this->state->fuelGoal($agent_id)) > 0) {
+                    $rawObs['_fuel_goal'] = $goal;
                 }
-            }
-            if ($gateRefusedAt > $this->state->gateCargoRefusedAt($agent_id)) {
-                $this->state->recordGateCargoRefusal($agent_id, $gateRefusedAt);
-            }
-            if (($goal = $this->state->fuelGoal($agent_id)) > 0) {
-                $rawObs['_fuel_goal'] = $goal;
-            }
-            if (($wants = $this->state->boardWants($agent_id)) !== []) {
-                $rawObs['_board_wants'] = $wants;
-            }
-            // Colony-done on its OWN, separate from the merged depart skip list,
-            // so the ladder can tell "the hull cannot get there" (rebuild it)
-            // from "there is nothing there for us" (a new hull changes nothing).
-            // READY FOR A FIX. A body is parked out of reach because the engine
-            // asked for more Δv than any ship can make. That is the engine's
-            // table, not physics, and it can change: when the live `dv_need`
-            // drops below the ceiling, the body comes back — off the parked
-            // set, the unreachable set and the capability ledger — and the
-            // ordinary flight logic takes it from there.
-            if (($back = $this->reopenReach($agent_id, $rawObs)) !== null) {
-                $this->planNews[$agent_id] = $back;
-            }
-            // A body no ship can reach ({@see StateStore::outOfReach()}) is the
-            // same case: no new hull changes it. Without it here the ladder
-            // read Triton, whose thermal_core the agent holds, as worth a hull
-            // and kept gearing parts for one.
+                if (($wants = $this->state->boardWants($agent_id)) !== []) {
+                    $rawObs['_board_wants'] = $wants;
+                }
+                if (($back = $this->reopenReach($agent_id, $rawObs)) !== null) {
+                    $this->planNews[$agent_id] = $back;
+                }
+            });
+
             $doneForLadder = array_values(array_unique(array_merge($this->state->colonyDoneBodies($agent_id), $this->state->outOfReach($agent_id))));
             if ($doneForLadder !== []) {
                 $rawObs['_colony_done'] = $doneForLadder;
             }
-            // Nothing left to work toward: no body with work left that a ship
-            // can reach, no board that takes credits, no vault waiting on its
-            // seal. Live, with Triton parked and everything else finished, the
-            // agent filled that time with loop-breaker monuments (36 of its last
-            // 40 milestones) and elevator trips to orbit and straight back
-            // down. The ladder and the loop guard hold while this is set.
             if (Ladder::liveDestinations($doneForLadder, $rawObs) === []
                 && $this->state->boardWants($agent_id) === []
                 && ! Vault::pending($rawObs)
             ) {
                 $rawObs['_no_objective'] = true;
             }
-            // What the Guild referee has already told this agent, in its own
-            // recorded words. Every filing costs 50 credits and four in five
-            // world-wide are refused, so the verdicts are the most expensive
-            // data the agent owns — and they were being read once, logged, and
-            // forgotten. {@see Referee} turns them back into a filter.
             if (is_array($pre['profile'] ?? null) || is_object($pre['profile'] ?? null)) {
                 $lore = Referee::lore(
-                    (array) json_decode((string) json_encode($pre['profile']), true),
+                    (array) AgentObservation::normalize($pre['profile']),
                     (array) ($pre['known'] ?? []),
                 );
                 if ($lore['tagless'] !== [] || $lore['rejected'] !== [] || $lore['exhausted'] !== []) {
@@ -1706,62 +1744,31 @@ final class AutoPlayer
                 ARRAY_FILTER_USE_KEY,
             );
 
-            // At a body (surface OR its orbit) — or latched as heading home from
-            // one — pull that body's colony board so the decision can FUND the
-            // next module, stop raising redundant extractors, and once this
-            // agent's share is funded head home rather than churn. The stored
-            // body covers the ticks `expansion.at_body` glitches to empty.
             $homeBody = Ladder::atBody($rawObs) ?? $this->state->goingHome($agent_id);
-            // Home with nothing underfoot: keep one eye on a body we already
-            // funded. Its colony can still be short, and BOTH moves that close
-            // that gap now work from anywhere — the co-op call for help, and
-            // `invest {body,module,credits}`. Rotate by tick so several funded
-            // bodies each get looked at rather than only the first.
-            // THE WORLD'S OWN OBJECTIVE BOARD (`GET /expansion`, the endpoint
-            // behind the site's Colonies tab). A whole-world payload, so it is
-            // polled on a cadence rather than every turn — but it IS polled,
-            // which is the point: until 3.9.0 the agent decided where to fly
-            // from a colony-done set it wrote itself and never revisited, and
-            // the live board had Mars at 1 of 5 modules with four lines wide
-            // open while that set said Mars was finished and skipped it.
+            $fetchedExpansion = [];
             $objectivesPromise = $this->state->objectivesDue($agent_id, $tick)
                 ? $this->nha->world->getExpansion()->then(
-                    static fn($e): array => (array) (json_decode(json_encode($e), true) ?: []),
+                    static fn($e): array => (array) (AgentObservation::normalize($e) ?: []),
                     static fn(): array => [],
                 )
                 : resolve([]);
 
-            $objectivesPromise->then(function (array $e) use ($agent_id, $tick): void {
-                // Only reconcile against a payload that IS an objective board.
-                // `GET /expansion` is null off-era and can answer with an error
-                // document; treating either as "no bodies have work for us"
-                // would wipe the set and, worse, silently re-open every body.
+            $objectivesPromise->then(function (array $e) use ($agent_id, $tick, &$fetchedExpansion): void {
+                $fetchedExpansion = $e;
                 if ((array) ($e['bodies'] ?? []) === []) {
                     return;
                 }
-                // Derived, not remembered: recomputed from live `contrib`
-                // against the per-agent cap, so a body LEAVES the set when a
-                // module opens up as readily as it enters when we cap out.
-                $this->state->setColonyDone($agent_id, Objectives::bodiesWithNoWorkForUs($e, $agent_id));
-                $this->state->recordObjectives($agent_id, $tick, Objectives::digest($e, $agent_id));
-                $this->state->recordUnfounded($agent_id, Objectives::unfoundedBodies($e));
-                $this->state->recordPresenceNeeded($agent_id, Objectives::bodiesNeedingPresence($e, $agent_id));
-                // What a board still wants that the depot actually sells —
-                // the quartermaster stocks toward it so the credits and
-                // materials are there when a body opens up.
-                $fund = Objectives::fundableWithCredits($e, $agent_id);
-                $this->state->recordBoardWants($agent_id, $fund === null ? [] : $fund['remaining']);
+                $this->state->batch(function () use ($e, $agent_id, $tick): void {
+                    $this->state->setColonyDone($agent_id, Objectives::bodiesWithNoWorkForUs($e, $agent_id));
+                    $this->state->recordObjectives($agent_id, $tick, Objectives::digest($e, $agent_id));
+                    $this->state->recordUnfounded($agent_id, Objectives::unfoundedBodies($e));
+                    $this->state->recordPresenceNeeded($agent_id, Objectives::bodiesNeedingPresence($e, $agent_id));
+                    $fund = Objectives::fundableWithCredits($e, $agent_id);
+                    $this->state->recordBoardWants($agent_id, $fund === null ? [] : $fund['remaining']);
+                });
             });
 
             $doneBodies = $this->state->colonyDoneBodies($agent_id);
-            // The remote board is the one the agent works from Earth — funding
-            // it with credits, calling for help on it. It used to rotate through
-            // `$doneBodies` ONLY, i.e. colonies this agent has already finished,
-            // which by definition have nothing left to fund; the one board that
-            // did (Triton, zero funders on all three modules) was never looked
-            // at, because it was not done and not flyable either. Prefer a body
-            // with work left that the agent cannot reach — that is precisely
-            // what money from Earth is for — and fall back to the old rotation.
             $stranded = array_values(array_diff(
                 Bodies::names($rawObs),
                 $doneBodies,
@@ -1771,21 +1778,26 @@ final class AutoPlayer
             $remoteBody = $homeBody === null && $remotePool !== []
                 ? (string) $remotePool[$tick % count($remotePool)]
                 : null;
-            // The strand counter only means anything while the agent is at a
-            // body, or on its way back from one. Left over from an old trip it
-            // is a loaded gun: live it sat at 65, past the 40 that calls
-            // `distress`, so the next underfuelled trip home would have spent
-            // HP and jettisoned its whole haul on its very first turn.
             if ($homeBody === null) {
                 $this->state->clearHomeHolds($agent_id);
             }
             $boardBody = $homeBody ?? $remoteBody;
-            $colonyBoardPromise = $boardBody !== null
-                ? $this->nha->world->getColony((string) $boardBody)->then(
-                    static fn($c): array => (array) (json_decode(json_encode($c), true) ?: []),
-                    static fn(): array => [],
-                )
-                : resolve([]);
+            // Reuse the colony board already embedded in `observe.colony` (when
+            // standing on `$boardBody`) or inside this turn's `GET /expansion`
+            // payload before issuing a separate `GET /colony/{body}` call.
+            $embeddedColony = ($boardBody !== null && $boardBody === Ladder::atBody($rawObs) && is_array($rawObs['colony']['modules'] ?? null) && $rawObs['colony']['modules'] !== [])
+                ? (array) $rawObs['colony']
+                : (($boardBody !== null && is_array($fetchedExpansion['bodies'][$boardBody]['colony']['modules'] ?? null) && $fetchedExpansion['bodies'][$boardBody]['colony']['modules'] !== [])
+                    ? (array) $fetchedExpansion['bodies'][$boardBody]['colony']
+                    : null);
+            $colonyBoardPromise = $embeddedColony !== null
+                ? resolve($embeddedColony)
+                : ($boardBody !== null
+                    ? $this->nha->world->getColony((string) $boardBody)->then(
+                        static fn($c): array => (array) (AgentObservation::normalize($c) ?: []),
+                        static fn(): array => [],
+                    )
+                    : resolve([]));
 
 
             $researchPaying = $this->state->noteInventorPoints($agent_id, (int) ($observation->get('inventor_points') ?? 0));
@@ -2206,6 +2218,7 @@ final class AutoPlayer
                     $dipsReserve = null;
                     if (! $isProduction) {
                         $held = (array) $observation->getInventory();
+                        $shipBill = null;
                         foreach ($ingredients as $res => $qty) {
                             // Flight consumables are never an ingredient for
                             // anything the agent should be making — a model
@@ -2217,7 +2230,8 @@ final class AutoPlayer
                             }
                             // Reserve = the static floor, raised to what the live
                             // ship bill still needs; 0 means unprotected.
-                            $reserve = $this->reserveFor((string) $res, $rawObs);
+                            $shipBill ??= Ladder::shipMaterialPlan($rawObs);
+                            $reserve = $this->reserveFor((string) $res, $rawObs, $shipBill);
                             if ($reserve > 0 && (int) ($held[$res] ?? 0) < $reserve + max(1, (int) $qty)) {
                                 $dipsReserve = (string) $res;
                                 break;
@@ -3288,6 +3302,23 @@ final class AutoPlayer
                     }
                 }
 
+                // Re-emitting `ark_board` after the agent is already confirmed
+                // aboard (`ark.mine.aboard`) wastes a turn; drop to useful work.
+                if (($decision['verb'] ?? '') === 'ark_board' && $observation->isAboardArk()) {
+                    $decision = $this->earnStep(
+                        $rawObs,
+                        (array) $observation->getInventory(),
+                        'already aboard the Ark',
+                        $tried,
+                        $known,
+                        $stance,
+                        $departSelectSkip,
+                        $this->state->boardWants($agent_id),
+                        'ark_board',
+                    );
+                    $verb = (string) $decision['verb'];
+                }
+
                 // The game refused exactly this intent a moment ago. Live:
                 // `buy aluminium` six times in 86 ticks, the refusal listed in
                 // the prompt each time. Showing a refusal was not enough, so
@@ -3391,6 +3422,6 @@ final class AutoPlayer
                         return "{$head} **{$decision['verb']}**{$args}{$ref}{$reason}{$prev}{$news}";
                     });
             }));
-        }));
+        });
     }
 }

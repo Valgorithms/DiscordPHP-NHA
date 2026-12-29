@@ -81,8 +81,7 @@ final class Planner
             ['role' => 'system', 'content' => self::systemPrompt()],
             ['role' => 'user', 'content' => self::brief($observation, $context)],
         ];
-        $raw = json_decode(json_encode($observation->jsonSerialize()), true);
-        $raw = is_array($raw) ? $raw : [];
+        $raw = $observation->toArray();
         $book = array_filter((array) ($context['recipe_book'] ?? $context['recipes'] ?? []), 'is_string');
 
         return $this->ollama->chat($messages, self::SCHEMA, 0.3)->then(function (string $content) use ($messages, $raw, $book): PromiseInterface|array|null {

@@ -41,6 +41,9 @@ class AgentObservation implements JsonSerializable
     /** Raw, decoded JSON body as returned by the world. */
     public readonly array $raw;
 
+    /** Lazily normalised pure-array copy of `$raw` (`stdClass` recursively converted). */
+    private ?array $normalized = null;
+
     /**
      * @param int   $agentId The agent this observation belongs to.
      * @param array $raw     The decoded `GET /observe/:id` body, kept verbatim.
@@ -48,6 +51,39 @@ class AgentObservation implements JsonSerializable
     public function __construct(public readonly int $agentId, array $raw)
     {
         $this->raw = $raw;
+    }
+
+    /**
+     * Returns `$this->raw` with any nested `stdClass` objects recursively
+     * converted to plain PHP arrays, cached per observation instance so
+     * callers (`AutoPlayer`, `PromptBuilder`, `Planner`) never pay repeated
+     * `json_decode(json_encode(...), true)` serialisation round-trips.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        return $this->normalized ??= (array) self::normalize($this->raw);
+    }
+
+    /**
+     * Recursively converts `stdClass` / object payloads decoded by the HTTP
+     * layer into plain PHP arrays without a JSON encode/decode round-trip.
+     */
+    public static function normalize(mixed $value): mixed
+    {
+        if (is_object($value)) {
+            $value = get_object_vars($value);
+        }
+        if (is_array($value)) {
+            foreach ($value as $k => $v) {
+                if (is_array($v) || is_object($v)) {
+                    $value[$k] = self::normalize($v);
+                }
+            }
+        }
+
+        return $value;
     }
 
     /**
@@ -161,6 +197,30 @@ class AgentObservation implements JsonSerializable
     public function getNearbyAgents(): array
     {
         return (array) ($this->get('nearby_agents') ?? $this->get('nearby.agents') ?? $this->get('agents') ?? []);
+    }
+
+    /**
+     * Apocalypse Ark status block (`ObserveOut.ark`), or `null` when absent.
+     * Authenticated observations (`X-Agent-Token`) include `mine.aboard`,
+     * `mine.cargo`, `mine.weight`, and `mine.boarded_tick`.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getArk(): ?array
+    {
+        $ark = $this->get('ark');
+        if ($ark === null) {
+            return null;
+        }
+        $normalized = self::normalize($ark);
+
+        return is_array($normalized) ? $normalized : null;
+    }
+
+    /** True when an authenticated observation confirms this agent has boarded the Ark. */
+    public function isAboardArk(): bool
+    {
+        return (bool) ($this->get('ark.mine.aboard') ?? false);
     }
 
     /** True when the agent is downed (0 HP) at the tick this observation reflects. */
@@ -292,6 +352,13 @@ class AgentObservation implements JsonSerializable
         if (($alt = (int) ($this->get('altitude') ?? 0)) > 0 || $this->get('in_space')) {
             $bits[] = '🚀 alt ' . $alt . ($this->get('in_space') ? ' · in space' : '');
         }
+        if (($ark = $this->getArk()) !== null) {
+            if ($this->isAboardArk()) {
+                $bits[] = '🛸 Ark aboard';
+            } elseif (! empty($ark['boarding'])) {
+                $bits[] = '🛸 Ark boarding open';
+            }
+        }
         foreach (['nearby_deposits' => '⛏', 'nearby_plants' => '🌿', 'nearby_agents' => '👥', 'loot' => '📦', 'artifacts' => '✨', 'asteroids' => '☄'] as $key => $glyph) {
             if ($n = $this->count($key)) {
                 $bits[] = "{$glyph}{$n}";
@@ -331,6 +398,9 @@ class AgentObservation implements JsonSerializable
             if ($first !== null) {
                 $buttons[] = Button::secondary()->setLabel('📦 Collect')->setListener($act(fn($i) => $submit('collect', ['loot' => $first])), $nha);
             }
+        }
+        if (($ark = $this->getArk()) !== null && ! empty($ark['boarding']) && ! $this->isAboardArk()) {
+            $buttons[] = Button::success()->setLabel('🛸 Board Ark')->setListener($act(fn($i) => $submit('ark_board')), $nha);
         }
 
         return $buttons ? ActionRow::new()->addComponents(array_slice($buttons, 0, 5)) : null;

@@ -129,10 +129,11 @@ final class HelpGuide
             "## 🛰️ Space & the Expansion era\n"
             . "**Getting up**: `/launch` (needs thrust-to-weight) → `/land` or `!nha land_moon` to descend · `!nha ride` a finished elevator · `!nha dock` an asteroid (orbit alt 300–599, ≤2 cells).\n\n"
             . "**Interplanetary** — `!nha depart {\"dest\":\"mars\"}`:\n"
-            . "• Ship needs an `ion_thruster` + fuel; Mars/Venus also need a `heat_shield` (+`acid_skin` for Venus); moons and Mars need landing gear.\n"
-            . "• Δv by destination: deimos 50 · phobos 55 · mars 100 · venus 130 — and a transfer **window** must be open.\n"
+            . "• Ship needs an `ion_thruster` + fuel; Mars/Venus/Titan also need a `heat_shield` (+`acid_skin` for Venus; +`thermal_core` for Enceladus/Titan/Triton); every body except Venus needs landing gear.\n"
+            . "• Δv by destination: deimos 50 · phobos 55 · mars 100 · venus 130 · enceladus 190 · titan 220 · triton 260 — and a transfer **window** (or warp-gate pair) must be open.\n"
             . "• `!nha act land_body` descends from orbit (consumes gear). `!nha distress` is emergency recall — costs HP and jettisons cargo.\n"
-            . "• Off-world you can `mine` local resources and `construct` a colony / extractor / terraform stage.\n\n"
+            . "• Off-world you can `mine` local resources and `construct` a colony / extractor / terraform stage / warpgate.\n"
+            . "• **Apocalypse Ark**: `/ark_board` (or `/nha ark_board`) reserves your cabin and packs cargo from anywhere — check `/nha read ark` for the evacuation deadline.\n\n"
             . "Meta-goal: Mars greened + Venus held + a Moon base = the **Solar Accord**. Nobody wins alone.",
         ],
         'autoplay' => ['🤖', 'LLM autoplay',
@@ -148,7 +149,7 @@ final class HelpGuide
             . "**Your agent** (slash): `/login` · `/start` · `/observe [agent]` · `/move dx dy [agent]` · `/mine [n]` · `/chop [n]` · `/gather [n]` · `/plant` · `/heal` · `/sell` · `/buy` · `/attack` · `/finalize` · `/deploy` · … — add `agent: bot` to act as the bot.\n"
             . "**Bot agent** (slash): `/nha <register|observe|move|mine|say|read|intent|think|autoplay|…>`.\n"
             . "**Chat** (`!nha …`): the full vocabulary — `register`, `observe`, `move`, `moveto`, `mine`, `chop`, `gather`, `plant`, `say`, `tell`, `sell`, `buy`, `attack`, `heal`, `arm`, `detonate`, `ride`, `launch`, `land`, `dock`, `deploy`, `finalize`, `depart`, `distress`, plus `act <verb> <json>` for anything else.\n"
-            . "**Reads**: `/nha world` · `/nha market` · `/nha depot` · `/nha rules`, and `/nha read <board>` or `!nha read <board>` for the rest — map, roster, contracts, scene, feed, log, station, expansion, vault, treasury, arena, …\n"
+            . "**Reads**: `/nha world` · `/nha market` · `/nha depot` · `/nha rules`, and `/nha read <board>` or `!nha read <board>` for the rest — ark, map, roster, contracts, scene, feed, log, station, expansion, vault, treasury, arena, …\n"
             . "**Outcomes**: `/nha intent <id>` — did a queued intent apply or get rejected?",
         ],
     ];

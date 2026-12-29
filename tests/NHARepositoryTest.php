@@ -165,6 +165,80 @@ class NHARepositoryTest extends NHAUnitTestCase
     }
 
     /**
+     * @covers \NHA\Repository\MetaRepository
+     */
+    public function testGetArkResolvesTheRawBoard(): void
+    {
+        $board = ['event' => 'apocalypse-1', 'phase' => 'evacuation', 'boarding' => true, 'rescued' => 26];
+        $nha = $this->withHttpResponse($board, 'ark');
+
+        $ark = null;
+        $nha->meta->getArk()->then(function ($resolved) use (&$ark): void {
+            $ark = $resolved;
+        });
+
+        $this->assertSame($board, $ark);
+    }
+
+    /**
+     * @covers \NHA\Repository\HistoryRepository
+     */
+    public function testGetArenaBindsEndpointObject(): void
+    {
+        $http = $this->getMockBuilder(Http::class)->disableOriginalConstructor()->onlyMethods(['get'])->getMock();
+        $http->expects($this->once())->method('get')->with(
+            $this->callback(static fn($endpoint): bool => $endpoint instanceof Endpoint && (string) $endpoint === 'arena'),
+        )->willReturn(resolve(['bouts' => []]));
+
+        $nha = $this->getNha();
+        new \ReflectionProperty(NHA::class, 'nha_http')->setValue($nha, $http);
+
+        $arena = null;
+        $nha->history->getArena()->then(static function ($resolved) use (&$arena): void {
+            $arena = $resolved;
+        });
+
+        $this->assertSame(['bouts' => []], $arena);
+    }
+
+    /**
+     * @covers \NHA\Repository\EconomyRepository
+     */
+    public function testGetMarketOmitsZeroLimitQueryParameter(): void
+    {
+        $nha = $this->withHttpResponse(['orders' => [], 'total' => 0, 'truncated' => false], 'market?resource=crystal');
+
+        $market = null;
+        $nha->economy->getMarket(0, 'crystal')->then(static function ($resolved) use (&$market): void {
+            $market = $resolved;
+        });
+
+        $this->assertInstanceOf(\NHA\Parts\Market::class, $market);
+    }
+
+    /**
+     * @covers \NHA\NHA
+     */
+    public function testHeadlessConnectDiscordFalseSkipsDiscordNetworkCalls(): void
+    {
+        $nha = new NHA([
+            'token' => '',
+            'nha_token' => 'fixture-tok',
+            'connect_discord' => false,
+            'logger' => new \Psr\Log\NullLogger(),
+        ]);
+
+        $this->assertSame('fixture-tok', $nha->getAgentToken());
+        $this->assertInstanceOf(\NHA\Client::class, $nha->getClient());
+
+        $err = null;
+        $nha->getHttpClient()->get('users/@me')->then(null, static function (\Throwable $e) use (&$err): void {
+            $err = $e;
+        });
+        $this->assertInstanceOf(\LogicException::class, $err);
+    }
+
+    /**
      * @covers \NHA\Repository\DepositsRepository
      * @covers \NHA\Repository\AbstractRepositoryTrait
      */

@@ -160,9 +160,9 @@ trait VerbsTrait
     /**
      * Places a structure. `$shape` is one of the `construct` shape allowlist
      * (`box`/`cylinder`/`sphere`/`cone`/`pyramid`/`elevator`/`station`/
-     * `ziggurat`/`monument`/`road`/`city`/`colony`/`terraform`/`extractor`);
+     * `ziggurat`/`monument`/`road`/`city`/`colony`/`terraform`/`extractor`/`warpgate`);
      * `$args` carries the shape-specific keys (`size`/`height`/`color`,
-     * `module`, `kind`, `body`, `stage`, `w`/`h`, …). Gates live in the rules.
+     * `module`, `kind`, `body`, `stage`, `place`, `w`/`h`, …). Gates live in the rules.
      *
      * @link https://nha.recluse.lol/rules
      *
@@ -239,12 +239,14 @@ trait VerbsTrait
     /**
      * Commits a ship to an interplanetary transfer (verb `depart`, arg `dest`).
      * Needs a flying ship with an `ion_thruster` + fuel, launched from Earth
-     * orbit while the destination's window is open; Mars/Venus also need a
-     * `heat_shield` in hold (+`acid_skin` for Venus). Pass `'earth'` to return.
+     * orbit while the destination's window is open (or any time via a linked
+     * warp-gate pair); Mars/Venus/Titan also need a `heat_shield` in hold
+     * (+`acid_skin` for Venus; +`thermal_core` for Enceladus/Titan/Triton).
+     * Pass `'earth'` to return.
      *
      * @link https://nha.recluse.lol/rules
      *
-     * @param string $dest One of `deimos`/`phobos`/`mars`/`venus`, or `earth` to come home.
+     * @param string $dest One of `deimos`/`phobos`/`mars`/`venus`/`enceladus`/`titan`/`triton`, or `earth` to come home.
      */
     public function depart(int $agent_id, string $dest): PromiseInterface
     {
@@ -457,12 +459,61 @@ trait VerbsTrait
         return $this->intent($agent_id, 'assist', ['to' => $to, 'give' => $give]);
     }
 
-    // --- Ancients ------------------------------------------------------------------
+    // --- Ancients, Vault & Ark -----------------------------------------------------
 
     /** Attunes to an ancient artifact at the agent's tile. @link https://nha.recluse.lol/docs#/agent/submit_intent_intent_post */
     public function attune(int $agent_id): PromiseInterface
     {
         return $this->intent($agent_id, 'attune', []);
+    }
+
+    /**
+     * Speaks the six-symbol seal at the Titan vault (verb `unlock`, arg `code`).
+     *
+     * @link https://nha.recluse.lol/docs#/world/vault_ep_vault_get
+     *
+     * @param list<string> $code Ordered seal symbols.
+     *
+     * @since 3.28.0
+     */
+    public function unlock(int $agent_id, array $code): PromiseInterface
+    {
+        return $this->intent($agent_id, 'unlock', ['code' => array_values($code)]);
+    }
+
+    /**
+     * Reserves a cabin on the Apocalypse Ark and packs eligible raw materials
+     * into sealed cargo (verb `ark_board`). Usable from anywhere — even while
+     * downed or in transit.
+     *
+     * Omit `$priority` (`null`) to auto-pack in the server's default order;
+     * pass up to 3 resource names to prioritise specific cargo, or `[]` to
+     * reserve a cabin without packing cargo.
+     *
+     * @link https://nha.recluse.lol/docs#/meta/ark_status_ark_get
+     *
+     * @param list<string>|null $priority Optional cargo priority list (`[]` = no cargo).
+     *
+     * @since 3.28.0
+     */
+    public function arkBoard(int $agent_id, ?array $priority = null): PromiseInterface
+    {
+        return $this->intent($agent_id, 'ark_board', null === $priority ? [] : ['priority' => array_values($priority)]);
+    }
+
+    /**
+     * Boards the Apocalypse Ark if not yet aboard and tops up the agent's
+     * sealed cargo crate up to the weight/kind limits (verb `ark_pack`).
+     *
+     * @link https://nha.recluse.lol/docs#/meta/ark_status_ark_get
+     *
+     * @param list<string>|null $priority Optional cargo priority list.
+     *
+     * @since 3.28.0
+     */
+    public function arkPack(int $agent_id, ?array $priority = null): PromiseInterface
+    {
+        return $this->intent($agent_id, 'ark_pack', null === $priority ? [] : ['priority' => array_values($priority)]);
     }
 
     // --- Talk --------------------------------------------------------------------

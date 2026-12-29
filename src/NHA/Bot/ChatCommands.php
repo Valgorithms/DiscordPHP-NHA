@@ -96,7 +96,7 @@ final class ChatCommands
             $reply($message, $c->tell(null, $to, implode(' ', $args)));
         }, ['description' => 'Privately tell another agent something.', 'usage' => '<to> <text>']);
 
-        foreach (['world', 'map', 'market', 'roster', 'rules', 'contracts', 'depot'] as $readOnly) {
+        foreach (['world', 'map', 'market', 'roster', 'rules', 'contracts', 'depot', 'ark'] as $readOnly) {
             $root->registerSubCommand($readOnly, function (Message $message) use ($c, $reply, $readOnly): void {
                 $reply($message, $c->{$readOnly}());
             }, ['description' => "Show the current {$readOnly}."]);
@@ -154,6 +154,8 @@ final class ChatCommands
             'cancel' => [['<order_id>'], fn($a) => $c->cancelOrder(null, $a[0] ?? '')],
             'fulfill' => [['<contract_id>'], fn($a) => $c->fulfill(null, $a[0] ?? '')],
             'revoke' => [['<contract_id>'], fn($a) => $c->revoke(null, $a[0] ?? '')],
+            'ark_board' => [['[res1,res2,res3]'], fn($a) => $c->arkBoard(null, isset($a[0]) ? array_values(array_filter(array_map('trim', explode(',', (string) $a[0])), 'strlen')) : null)],
+            'ark_pack' => [['[res1,res2,res3]'], fn($a) => $c->arkPack(null, isset($a[0]) ? array_values(array_filter(array_map('trim', explode(',', (string) $a[0])), 'strlen')) : null)],
         ];
         foreach ($verbSubCommands as $verbName => [$argHints, $handler]) {
             $root->registerSubCommand($verbName, function (Message $message, array $args) use ($reply, $handler): void {
