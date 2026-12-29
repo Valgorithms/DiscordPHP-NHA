@@ -546,7 +546,11 @@ trait LoopStrategyStateTrait
      */
     public function recordFuelGoal(int $agent_id, int $units): void
     {
-        $this->data['agent_fuel_goal'][(string) $agent_id] = $units;
+        $key = (string) $agent_id;
+        if (($this->data['agent_fuel_goal'][$key] ?? null) === $units) {
+            return;
+        }
+        $this->data['agent_fuel_goal'][$key] = $units;
         $this->save();
     }
 
@@ -570,7 +574,11 @@ trait LoopStrategyStateTrait
      */
     public function recordGateCargoRefusal(int $agent_id, int $tick): void
     {
-        $this->data['agent_gate_cargo_refused'][(string) $agent_id] = $tick;
+        $key = (string) $agent_id;
+        if (($this->data['agent_gate_cargo_refused'][$key] ?? null) === $tick) {
+            return;
+        }
+        $this->data['agent_gate_cargo_refused'][$key] = $tick;
         $this->save();
     }
 
@@ -634,7 +642,12 @@ trait LoopStrategyStateTrait
      */
     public function recordUnfounded(int $agent_id, array $bodies): void
     {
-        $this->data['agent_unfounded'][(string) $agent_id] = array_values(array_map('strval', $bodies));
+        $key = (string) $agent_id;
+        $normalized = array_values(array_map('strval', $bodies));
+        if (($this->data['agent_unfounded'][$key] ?? null) === $normalized) {
+            return;
+        }
+        $this->data['agent_unfounded'][$key] = $normalized;
         $this->save();
     }
 
@@ -654,7 +667,12 @@ trait LoopStrategyStateTrait
      */
     public function recordPresenceNeeded(int $agent_id, array $bodies): void
     {
-        $this->data['agent_presence_needed'][(string) $agent_id] = array_values(array_map('strval', $bodies));
+        $key = (string) $agent_id;
+        $normalized = array_values(array_map('strval', $bodies));
+        if (($this->data['agent_presence_needed'][$key] ?? null) === $normalized) {
+            return;
+        }
+        $this->data['agent_presence_needed'][$key] = $normalized;
         $this->save();
     }
 
@@ -817,7 +835,12 @@ trait LoopStrategyStateTrait
      */
     public function setColonyDone(int $agent_id, array $bodies): void
     {
-        $this->data['agent_colony_done'][(string) $agent_id] = array_values(array_unique(array_filter($bodies, 'is_string')));
+        $key = (string) $agent_id;
+        $normalized = array_values(array_unique(array_filter($bodies, 'is_string')));
+        if (($this->data['agent_colony_done'][$key] ?? null) === $normalized) {
+            return;
+        }
+        $this->data['agent_colony_done'][$key] = $normalized;
         $this->save();
     }
 
@@ -861,7 +884,12 @@ trait LoopStrategyStateTrait
     /** Depot-buyable lines an open colony board still wants. @since 3.9.0 */
     public function recordBoardWants(int $agent_id, array $wants): void
     {
-        $this->data['agent_board_wants'][(string) $agent_id] = array_map('intval', $wants);
+        $key = (string) $agent_id;
+        $normalized = array_map('intval', $wants);
+        if (($this->data['agent_board_wants'][$key] ?? null) === $normalized) {
+            return;
+        }
+        $this->data['agent_board_wants'][$key] = $normalized;
         $this->save();
     }
 

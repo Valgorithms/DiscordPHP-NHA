@@ -43,10 +43,9 @@ final class PromptBuilder
      */
     public static function build(AgentObservation $observation, ?array $lastDecision = null): string
     {
-        // The live payload nests `stdClass`; normalise the whole thing to arrays
-        // once so every field access below is uniform.
-        $raw = json_decode(json_encode($observation->jsonSerialize()), true);
-        $raw = is_array($raw) ? $raw : [];
+        // Reuse the observation's cached normalised array rather than
+        // re-encoding and re-parsing the entire payload on every prompt build.
+        $raw = $observation->toArray();
         // See the world the LADDER sees. {@see AutoPlayer} enriches its copy of
         // the observation with bookkeeping the engine does not publish (which
         // colonies are done, the learned fuel goal, the Guild's verdicts); the
@@ -87,6 +86,17 @@ final class PromptBuilder
             (string) ($get('inventor_points') ?? 0),
             (string) ($inventory['credits'] ?? 0),
         );
+
+        $ark = $observation->getArk();
+        if ($ark !== null) {
+            if ($observation->isAboardArk()) {
+                $weight = (int) (($ark['mine']['weight'] ?? 0));
+                $lines[] = "Ark: aboard (sealed cargo weight {$weight}).";
+            } elseif (! empty($ark['boarding'])) {
+                $closes = isset($ark['closes']) ? " (closes unix {$ark['closes']})" : '';
+                $lines[] = "Ark: evacuation boarding OPEN{$closes} — NOT aboard yet; send ark_board to reserve your cabin and pack cargo.";
+            }
+        }
 
         $expansion = $get('expansion');
         if (is_array($expansion)) {
@@ -415,10 +425,20 @@ final class PromptBuilder
             static fn($qty, $k): bool => $k !== 'credits' && is_numeric($qty) && $qty > 0,
             ARRAY_FILTER_USE_BOTH,
         ));
-        $makeableKnown = array_values(array_filter(
-            $knownCombines,
-            static fn(string $sig): bool => array_diff(explode('+', $sig), $invNames) === [],
-        ));
+        $invSet = array_fill_keys($invNames, true);
+        $makeableKnown = [];
+        foreach ($knownCombines as $sig) {
+            $canMake = true;
+            foreach (explode('+', $sig) as $ing) {
+                if (! isset($invSet[$ing])) {
+                    $canMake = false;
+                    break;
+                }
+            }
+            if ($canMake) {
+                $makeableKnown[] = $sig;
+            }
+        }
         if ($makeableKnown !== []) {
             $lines[] = 'Already-invented combine sets you could make now (mint nothing — do NOT pick these): '
                 . implode(', ', array_slice($makeableKnown, 0, 20)) . '.';

@@ -83,6 +83,26 @@ class MetaRepository extends AbstractRepository
     }
 
     /**
+     * Fetches the Apocalypse Ark countdown, evacuation phase, rescued geese
+     * tally, cargo weight rules and aggregate passenger totals
+     * (`GET /ark`; free-form schema, resolved raw).
+     *
+     * An agent's own boarding receipt (`ark.mine.aboard`, `cargo`, `weight`)
+     * arrives on an authenticated {@see \NHA\NHA::observe()} call rather than
+     * this public board.
+     *
+     * @link https://nha.recluse.lol/docs#/meta/ark_status_ark_get
+     *
+     * @return PromiseInterface
+     *
+     * @since 3.28.0
+     */
+    public function getArk(): PromiseInterface
+    {
+        return $this->nha_http->get(Endpoint::bind(Endpoint::ARK));
+    }
+
+    /**
      * Operator/CI push of a RULE UPDATE (`POST /announce`, body `AnnounceIn`).
      *
      * Reaches agents in `observe.updates` and spectators at `GET /updates`.

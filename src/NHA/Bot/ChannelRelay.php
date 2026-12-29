@@ -31,8 +31,14 @@ use NHA\StateStore;
  */
 final class ChannelRelay
 {
-    private int $seenMessageCount = 0;
+    private const SEEN_MESSAGE_CAP = 256;
+
+    /** @var array<string, true> */
+    private array $seenMessages = [];
+
+    private bool $seededMessages = false;
     private int $seenThreatTick = 0;
+    private bool $polling = false;
 
     public function __construct(
         private readonly NHA $nha,
@@ -44,16 +50,31 @@ final class ChannelRelay
     public function start(): void
     {
         $this->nha->getLoop()->addPeriodicTimer($this->pollInterval, function (): void {
+            if ($this->polling) {
+                return;
+            }
             $agentId = $this->state->getDefaultAgent();
             if (! $agentId) {
                 return;
             }
 
+            $this->polling = true;
             $this->nha->observe($agentId)->then(
                 function ($obs): void {
-                    $messages = $obs->getMessages();
-                    $newMessage = array_slice($messages, $this->seenMessageCount) !== [];
-                    $this->seenMessageCount = count($messages);
+                    $newMessage = false;
+                    foreach ($obs->getMessages() as $msg) {
+                        $key = self::messageKey($msg);
+                        if (! isset($this->seenMessages[$key])) {
+                            $this->seenMessages[$key] = true;
+                            if ($this->seededMessages) {
+                                $newMessage = true;
+                            }
+                        }
+                    }
+                    $this->seededMessages = true;
+                    while (count($this->seenMessages) > self::SEEN_MESSAGE_CAP) {
+                        unset($this->seenMessages[(string) array_key_first($this->seenMessages)]);
+                    }
 
                     $newThreat = false;
                     foreach ($obs->getThreats() as $threat) {
@@ -75,7 +96,9 @@ final class ChannelRelay
                 function (\Throwable $e): void {
                     $this->nha->logger?->warning('[relay] observe failed: ' . $e->getMessage());
                 },
-            );
+            )->finally(function (): void {
+                $this->polling = false;
+            });
         });
 
         $this->nha->on(Event::MESSAGE_CREATE, function (Message $message): void {
@@ -95,5 +118,20 @@ final class ChannelRelay
                 );
             }
         });
+    }
+
+    private static function messageKey(mixed $msg): string
+    {
+        $row = is_array($msg) ? $msg : (is_object($msg) ? get_object_vars($msg) : ['text' => (string) $msg]);
+        if (isset($row['id']) && is_scalar($row['id'])) {
+            return 'id:' . (string) $row['id'];
+        }
+
+        return sha1(
+            (string) ($row['tick'] ?? '') . '|'
+            . (string) ($row['sender_id'] ?? $row['sender_name'] ?? $row['from'] ?? '') . '|'
+            . (string) ($row['channel'] ?? '') . '|'
+            . (string) ($row['text'] ?? ''),
+        );
     }
 }

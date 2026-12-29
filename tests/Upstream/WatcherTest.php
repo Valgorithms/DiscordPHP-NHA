@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 use Discord\Http\Drivers\Guzzle;
 use NHA\Http\Http;
+use NHA\Http\ReactBrowser;
 use NHA\Upstream\Drift;
 use NHA\Upstream\GitHub;
 use NHA\Upstream\Snapshot;
 use NHA\Upstream\Watcher;
 use Psr\Log\NullLogger;
 use React\EventLoop\Loop;
-use React\Http\Browser;
 
 /**
  * The baseline written by `--accept` must read back as exactly what was
@@ -41,14 +41,14 @@ class WatcherTest extends NHAUnitTestCase
     {
         $loop = Loop::get();
 
-        return new Watcher(new Http('', $loop, new NullLogger(), new Guzzle($loop)), new GitHub(new Browser(null, $loop)), $this->dir . '/upstream', $this->dir . '/openapi.json');
+        return new Watcher(new Http('', $loop, new NullLogger(), new Guzzle($loop)), new GitHub(ReactBrowser::create($loop)), $this->dir . '/upstream', $this->dir . '/openapi.json');
     }
 
     public function testAnAcceptedServerComparesClean(): void
     {
-        // As the HTTP client hands them over: objects, with empty `{}` maps
-        // and numeric ids, the two things a JSON round trip can change.
-        $openapi = json_decode('{"info":{"version":"3.0"},"paths":{"/vault":{"get":{"summary":"Vault Ep","responses":{"200":{"content":{"application/json":{"schema":{}}}}}}}},"components":{"schemas":{}}}');
+        // As the HTTP client hands them over: objects, with empty `{}` maps,
+        // zero-fraction floats (`2.0`), and numeric ids — things a JSON round trip can change.
+        $openapi = json_decode('{"info":{"version":"3.0"},"paths":{"/vault":{"get":{"summary":"Vault Ep","responses":{"200":{"content":{"application/json":{"schema":{}}}}}}}},"components":{"schemas":{"WorldOut":{"properties":{"tick_seconds":{"type":"number","default":2.0}}}}}}');
         $live = ['openapi' => $openapi, 'views' => [
             'updates' => Snapshot::updates(['updates' => [['id' => 1, 'tick' => 5, 'title' => 't', 'detail' => 'd', 'verb' => null]]]),
             'openapi' => Snapshot::openapi(json_decode((string) json_encode($openapi), true)),

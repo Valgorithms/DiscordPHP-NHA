@@ -13,9 +13,9 @@ declare(strict_types=1);
 
 namespace NHA\Brain;
 
+use NHA\Http\ReactBrowser;
 use Psr\Http\Message\ResponseInterface;
 use React\EventLoop\LoopInterface;
-use React\Http\Browser;
 use React\Promise\PromiseInterface;
 
 /**
@@ -67,7 +67,7 @@ final class OllamaClient
         private readonly ?bool $think = null,
     ) {
         $this->openai = (bool) preg_match('#/v\d+/?$#', $this->baseUrl);
-        $this->transport = $transport ?? self::browserTransport($this->timeout, $loop);
+        $this->transport = $transport ?? self::browserTransport($this->baseUrl, $this->timeout, $loop);
     }
 
     /**
@@ -165,10 +165,10 @@ final class OllamaClient
     /**
      * @return callable(string, string, array<string,string>, string): PromiseInterface<string>
      */
-    private static function browserTransport(float $timeout, ?LoopInterface $loop): callable
+    private static function browserTransport(string $baseUrl, float $timeout, ?LoopInterface $loop): callable
     {
         // Keep error responses so the server's `{"error": ...}` body is readable.
-        $browser = new Browser($loop)
+        $browser = ReactBrowser::forUrl($baseUrl, $loop)
             ->withTimeout($timeout)
             ->withRejectErrorResponse(false);
 

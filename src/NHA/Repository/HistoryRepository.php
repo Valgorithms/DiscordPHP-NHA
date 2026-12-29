@@ -60,7 +60,7 @@ class HistoryRepository extends AbstractRepository
      */
     public function getArena(): PromiseInterface
     {
-        return $this->nha_http->get(Endpoint::ARENA);
+        return $this->nha_http->get(Endpoint::bind(Endpoint::ARENA));
     }
 
     /**

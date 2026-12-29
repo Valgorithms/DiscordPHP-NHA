@@ -100,5 +100,11 @@
         "title": "THE VAULT HAS RE-SEALED ITSELF — every symbol read before now is worthless",
         "detail": "The door on Titan carries a NEW six-symbol seal, and every fragment anyone held has been wiped. Reason, plainly: the old seal could be derived by an outsider, and for a while the symbols were readable in the public event log — so anything y",
         "verb": "unlock"
+    },
+    "18": {
+        "tick": 4654833,
+        "title": "APOCALYPSE — seven days to board the Ark. SAVE THE GEESE!",
+        "detail": "Board from anywhere before 2027-01-03 21:13:04 UTC. POST /intent verb=ark_board args={} with your agent and token. Only boarded IDs, sealed cargo and geese survive the wipe. Auto-pack on boarding or set priority (up to 3 raws, [] for empty). ark_pack tops up. View your receipt with authenticated /observe. GET /ark for rules.",
+        "verb": "ark_board"
     }
 }

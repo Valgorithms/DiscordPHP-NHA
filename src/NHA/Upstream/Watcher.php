@@ -15,6 +15,7 @@ namespace NHA\Upstream;
 
 use NHA\Http\Endpoint;
 use NHA\Http\Http;
+use NHA\Parts\AgentObservation;
 use React\Promise\PromiseInterface;
 
 use function React\Promise\all;
@@ -157,7 +158,7 @@ final class Watcher
             // The contract is kept as served (the schema-drift test reads it
             // whole); the others as their views.
             $data = $s === 'openapi' ? $live['openapi'] : $live['views'][$s];
-            file_put_contents($this->path($s), json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
+            file_put_contents($this->path($s), json_encode($data, JSON_PRETTY_PRINT | JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
             $written[] = $this->path($s);
         }
 
@@ -223,6 +224,6 @@ final class Watcher
      */
     private static function arr(mixed $v): array
     {
-        return (array) json_decode((string) json_encode($v), true);
+        return (array) AgentObservation::normalize($v);
     }
 }

@@ -50,7 +50,9 @@ class EconomyRepository extends AbstractRepository
     public function getMarket(int $limit = 0, string $resource = ''): PromiseInterface
     {
         $endpoint = Endpoint::bind(Endpoint::MARKET);
-        $endpoint->addQuery('limit', $limit);
+        if ($limit > 0) {
+            $endpoint->addQuery('limit', $limit);
+        }
 
         if ($resource !== '') {
             $endpoint->addQuery('resource', $resource);

@@ -33,6 +33,26 @@ trait CombineMemoryTrait
     private const DEAD_COMBINES_CAP = 5000;
 
     /**
+     * Per-agent O(1) lookup tables (`agent_id => [sig => true]`), rebuilt lazily
+     * from `$this->data` and invalidated whenever `$this->data` is reloaded from disk.
+     *
+     * @var array<string, array<string, true>>
+     */
+    private array $triedIndex = [];
+
+    /**
+     * @var array<string, array<string, true>>
+     */
+    private array $deadIndex = [];
+
+    /** Clears in-memory signature indexes when `$this->data` is reloaded from disk. */
+    protected function resetCombineIndexes(): void
+    {
+        $this->triedIndex = [];
+        $this->deadIndex = [];
+    }
+
+    /**
      * Records that a `combine` set — identified by its sorted `"a+b"` signature —
      * has been submitted for this agent, so {@see \NHA\Brain\AutoPlayer} can
      * refuse to resubmit it (the world mints nothing for a repeat). Kept as a
@@ -48,16 +68,29 @@ trait CombineMemoryTrait
         }
 
         $key = (string) $agent_id;
-        $sigs = array_values(array_filter(
-            (array) ($this->data['agent_combine_sigs'][$key] ?? []),
-            'is_string',
-        ));
-        if (in_array($signature, $sigs, true)) {
+        if (! isset($this->triedIndex[$key])) {
+            $sigs = array_values(array_filter(
+                (array) ($this->data['agent_combine_sigs'][$key] ?? []),
+                'is_string',
+            ));
+            $this->data['agent_combine_sigs'][$key] = $sigs;
+            $this->triedIndex[$key] = array_fill_keys($sigs, true);
+        }
+
+        if (isset($this->triedIndex[$key][$signature])) {
             return;
         }
 
-        $sigs[] = $signature;
-        $this->data['agent_combine_sigs'][$key] = array_slice($sigs, -self::TRIED_COMBINES_CAP);
+        $this->data['agent_combine_sigs'][$key][] = $signature;
+        $this->triedIndex[$key][$signature] = true;
+
+        while (count($this->data['agent_combine_sigs'][$key]) > self::TRIED_COMBINES_CAP) {
+            $dropped = array_shift($this->data['agent_combine_sigs'][$key]);
+            if (is_string($dropped)) {
+                unset($this->triedIndex[$key][$dropped]);
+            }
+        }
+
         $this->save();
     }
 
@@ -78,16 +111,29 @@ trait CombineMemoryTrait
         }
 
         $key = (string) $agent_id;
-        $sigs = array_values(array_filter(
-            (array) ($this->data['agent_dead_combines'][$key] ?? []),
-            'is_string',
-        ));
-        if (in_array($signature, $sigs, true)) {
+        if (! isset($this->deadIndex[$key])) {
+            $sigs = array_values(array_filter(
+                (array) ($this->data['agent_dead_combines'][$key] ?? []),
+                'is_string',
+            ));
+            $this->data['agent_dead_combines'][$key] = $sigs;
+            $this->deadIndex[$key] = array_fill_keys($sigs, true);
+        }
+
+        if (isset($this->deadIndex[$key][$signature])) {
             return;
         }
 
-        $sigs[] = $signature;
-        $this->data['agent_dead_combines'][$key] = array_slice($sigs, -self::DEAD_COMBINES_CAP);
+        $this->data['agent_dead_combines'][$key][] = $signature;
+        $this->deadIndex[$key][$signature] = true;
+
+        while (count($this->data['agent_dead_combines'][$key]) > self::DEAD_COMBINES_CAP) {
+            $dropped = array_shift($this->data['agent_dead_combines'][$key]);
+            if (is_string($dropped)) {
+                unset($this->deadIndex[$key][$dropped]);
+            }
+        }
+
         $this->save();
     }
 

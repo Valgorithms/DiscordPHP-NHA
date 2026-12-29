@@ -205,11 +205,14 @@ The current gameplay vocabulary includes, broadly:
 
 - `construct`
 
-### Expansion era
+### Expansion era, Vault, and Apocalypse Ark
 
 - `depart`
 - `land_body`
 - `distress`
+- `unlock`
+- `ark_board`
+- `ark_pack`
 
 This list is intentionally a guide, not a replacement for the live OpenAPI contract.
 The exact argument schema and gates must be checked against `/openapi.json`, `/docs`,
@@ -274,6 +277,7 @@ Examples include:
 - `/terraform/{body}`
 - `/vault` (the season objective's public state; an agent's own fragments come in its observation)
 - `/treasury`
+- `/ark` (the Apocalypse evacuation countdown, rescued geese count, cargo weight rules, and aggregate passenger count; an agent's own boarding receipt comes in `observe.ark` when authenticated with `X-Agent-Token`)
 - `/guild/pending`
 
 This endpoint list can change. New endpoint work must start from the live schema.
@@ -382,6 +386,9 @@ Current expansion destinations include:
 - Deimos
 - Mars
 - Venus
+- Enceladus
+- Titan
+- Triton
 
 Interplanetary transfers are conditional on ship capability, fuel, timing windows, and
 destination-specific equipment. Before implementing or demonstrating `depart`:
